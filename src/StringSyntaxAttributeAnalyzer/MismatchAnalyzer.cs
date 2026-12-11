@@ -221,7 +221,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
     static bool TryGetConventionValue(
         ISymbol symbol,
         NameConventionsOption conventions,
-        CancellationToken cancel,
+        Cancel cancel,
         [NotNullWhen(true)] out string? conventionValue)
     {
         conventionValue = null;
