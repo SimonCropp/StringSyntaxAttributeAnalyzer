@@ -1876,11 +1876,12 @@ public class MismatchAnalyzerTests
     }
 
     [Test]
-    public async Task ShortcutAttribute_OptedIn_MatchesNameConvention_ReportsSSA008_WithoutConventionsOptIn()
+    public async Task ShortcutAttribute_OptedIn_MatchesNameConvention_NoSSA008_WithoutConventionsOptIn()
     {
-        // `[Html]` applied to a parameter named `html` is self-evidently redundant:
-        // the shortcut attribute itself is an opt-in (EmitShortcutAttributes=true),
-        // so SSA008 should fire even without the broader `name_conventions` opt-in.
+        // Without the `name_conventions` opt-in a name implies nothing, so `[Html]` on a
+        // parameter named `html` is what tags it. SSA008's fix deletes the attribute,
+        // which would leave the parameter untagged. SSA007 asks for this very shortcut,
+        // so reporting it here also set the two rules against each other.
         var source =
             """
             public class Holder
@@ -1891,9 +1892,73 @@ public class MismatchAnalyzerTests
 
         var diagnostics = await GetDiagnostics(source, emitShortcutAttributes: true);
 
+        await Assert.That(diagnostics.Length).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task ShortcutAttribute_OptedIn_MatchesNameConvention_KeepsItsTag_WithoutConventionsOptIn()
+    {
+        // The tag the shortcut carries is what makes this a mismatch (SSA001). With the
+        // attribute deleted, as SSA008 used to ask, it was only a missing annotation.
+        var source =
+            """
+            public class Target
+            {
+                public void Consume([Regex] string value) { }
+            }
+
+            public class Holder
+            {
+                public void Use(Target target, [Html] string html) => target.Consume(html);
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, emitShortcutAttributes: true);
+
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA001"]);
+    }
+
+    [Test]
+    public async Task ShortcutAttribute_OptedIn_MatchesNameConvention_ReportsSSA008_WithConventionsOptIn()
+    {
+        var source =
+            """
+            public class Holder
+            {
+                public void Use([Html] string html) { }
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(
+            source,
+            editorConfig: "stringsyntax.name_conventions = enabled",
+            emitShortcutAttributes: true);
+
         await Assert.That(diagnostics.Length).IsEqualTo(1);
         await Assert.That(diagnostics[0].Id).IsEqualTo("SSA008");
         await Assert.That(diagnostics[0].GetMessage().Contains("Html")).IsTrue();
+    }
+
+    [Test]
+    public async Task StringSyntax_OptedIn_MatchesNameConvention_ReportsOnlySSA008_WithConventionsOptIn()
+    {
+        // SSA007 would rewrite the attribute as `[Html]`, and SSA008 delete it. Only the
+        // second is reported, so a batch fix of both does not try to do both to one
+        // attribute.
+        var source =
+            """
+            public class Holder
+            {
+                public void Use([StringSyntax("Html")] string html) { }
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(
+            source,
+            editorConfig: "stringsyntax.name_conventions = enabled",
+            emitShortcutAttributes: true);
+
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA008"]);
     }
 
     [Test]

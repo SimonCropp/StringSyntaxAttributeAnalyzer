@@ -67,7 +67,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             if (availableShortcuts.Count > 0)
             {
                 start.RegisterSymbolAction(
-                    _ => AnalyzeSymbolForRedundantStringSyntax(_, availableShortcuts),
+                    _ => AnalyzeSymbolForRedundantStringSyntax(_, availableShortcuts, conventions),
                     SymbolKind.Parameter,
                     SymbolKind.Property,
                     SymbolKind.Field,
@@ -76,7 +76,9 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
 
             // SSA008: a name-convention match makes the symbol's StringSyntax (or
             // shortcut / single-value Return/Union) annotation redundant. Only fires
-            // when the consumer opts in via `stringsyntax.name_conventions`. Methods
+            // when the consumer opts in via `stringsyntax.name_conventions`, shortcuts
+            // included: without it a name implies nothing, and deleting the annotation
+            // would leave the symbol untagged. Methods
             // and return values are excluded by design — the convention applies to
             // member/local *names* (a method name like `GetUrl` doesn't carry the
             // url through the return value).
@@ -108,10 +110,21 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
 
     static void AnalyzeSymbolForRedundantStringSyntax(
         SymbolAnalysisContext context,
-        ImmutableDictionary<string, string> availableShortcuts)
+        ImmutableDictionary<string, string> availableShortcuts,
+        NameConventionsOption conventions)
     {
+        // An annotation SSA008 reports is left to it. SSA008's fix deletes it, so
+        // offering to rewrite it as a shortcut too would ask for two fixes to one
+        // attribute.
+        TryGetConventionValue(context.Symbol, conventions, context.CancellationToken, out var conventionValue);
         foreach (var attribute in context.Symbol.GetAttributes())
         {
+            if (conventionValue is not null &&
+                IsRedundantByConvention(attribute, conventionValue))
+            {
+                continue;
+            }
+
             TryReportRedundant(context, availableShortcuts, attribute);
         }
 
@@ -183,17 +196,48 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         SymbolAnalysisContext context,
         NameConventionsOption conventions)
     {
-        if (!NameConventions.TryMatch(context.Symbol, out var conventionValue))
+        if (!TryGetConventionValue(context.Symbol, conventions, context.CancellationToken, out var conventionValue))
         {
             return;
         }
 
+        foreach (var attribute in context.Symbol.GetAttributes())
+        {
+            if (IsRedundantByConvention(attribute, conventionValue))
+            {
+                ReportRedundantByConvention(context, attribute, conventionValue);
+            }
+        }
+    }
+
+    static bool IsRedundantByConvention(AttributeData attribute, string conventionValue) =>
+        TryGetSingleSyntaxValue(attribute, out var value) &&
+        SyntaxValueMatcher.SingleValuesMatch(value, conventionValue);
+
+    // The value a symbol's name implies, where SSA008 applies to the symbol: name
+    // conventions are on for its tree, and it is a property, field or parameter
+    // declared in source. Methods are excluded: a method name like `GetUrl` says
+    // nothing about the return value.
+    static bool TryGetConventionValue(
+        ISymbol symbol,
+        NameConventionsOption conventions,
+        CancellationToken cancel,
+        [NotNullWhen(true)] out string? conventionValue)
+    {
+        conventionValue = null;
+        if (symbol is IMethodSymbol ||
+            !NameConventions.TryMatch(symbol, out var value))
+        {
+            return false;
+        }
+
         // Per-tree opt-in is keyed off the symbol's declaration tree. If the symbol
         // has no syntax (metadata-only) there's nothing to fix anyway.
-        var declaration = context.Symbol.DeclaringSyntaxReferences.FirstOrDefault();
-        if (declaration is null)
+        var declaration = symbol.DeclaringSyntaxReferences.FirstOrDefault();
+        if (declaration is null ||
+            !conventions.IsEnabled(declaration.SyntaxTree))
         {
-            return;
+            return false;
         }
 
         // Multi-declarator fields (`[StringSyntax("Uri")] string url, html;`)
@@ -202,8 +246,8 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         // the shared attribute silently changes what the unflagged declarator
         // means. Skip, matching the multi-declarator-local policy in
         // AnalyzeLocalForRedundantByConvention.
-        if (context.Symbol is IFieldSymbol &&
-            declaration.GetSyntax(context.CancellationToken)
+        if (symbol is IFieldSymbol &&
+            declaration.GetSyntax(cancel)
                 is VariableDeclaratorSyntax
                 {
                     Parent: VariableDeclarationSyntax
@@ -212,33 +256,11 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                     }
                 })
         {
-            return;
+            return false;
         }
 
-        var conventionsEnabled = conventions.IsEnabled(declaration.SyntaxTree);
-
-        foreach (var attribute in context.Symbol.GetAttributes())
-        {
-            if (!TryGetSingleSyntaxValue(attribute, out var value) ||
-                !SyntaxValueMatcher.SingleValuesMatch(value, conventionValue))
-            {
-                continue;
-            }
-
-            // Shortcut attributes (`[Html]`, `[Json]`, ...) only exist when the
-            // consumer opted in via `StringSyntaxAnalyzer_EmitShortcutAttributes=true`
-            // — that opt-in is itself enough to warrant SSA008 when the shortcut's
-            // name matches the symbol's name convention. For plain `[StringSyntax]`
-            // / `[ReturnSyntax]` / `[UnionSyntax]` we still require the broader
-            // `name_conventions` opt-in, since those attributes may be intentional
-            // even when the name happens to match.
-            if (!conventionsEnabled && !attribute.TryMatchShortcutAttribute(out _))
-            {
-                continue;
-            }
-
-            ReportRedundantByConvention(context, attribute, conventionValue);
-        }
+        conventionValue = value;
+        return true;
     }
 
     static void AnalyzeLocalForRedundantByConvention(
