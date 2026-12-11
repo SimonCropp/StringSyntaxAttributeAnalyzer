@@ -52,7 +52,7 @@ The `dotnet pack` command alone is fragile here: `ProjectDefaults` only sets `Ge
 Everything is registered inside one `RegisterCompilationStartAction`, so the per-compilation state (`SyntaxTypes`, `NamespaceSuppression`, `NameConventionsOption`, `LinqFlow`, and the available shortcut attributes) is built once and shared:
 
 - `RegisterOperationAction` × 6 — `Argument`, `SimpleAssignment`, `PropertyInitializer`, `FieldInitializer` (the flow rules SSA001/002/003), `BinaryOperator` (the equality rules SSA004/005), and `Loop` (binds `foreach` variables to their collection's element tags; raises nothing itself).
-- `RegisterSymbolAction` × 3 over `Parameter`/`Property`/`Field` — SSA006, SSA007 (also `Method`; registered only when the compilation actually has shortcut attributes) and SSA008.
+- `RegisterSymbolAction` × 3 over `Parameter`/`Property`/`Field` — SSA006, SSA007 (also `Method`; registered only when the compilation actually has shortcut attributes) and SSA008. `TryGetConventionValue` decides where SSA008 applies (`name_conventions` on for the tree, shortcuts included, and never a method), and SSA007 skips any annotation SSA008 reports, so the two never ask for different fixes to one attribute. SSA008 once fired on a shortcut with conventions off; its fix then deleted the only thing tagging the member.
 - `RegisterSyntaxNodeAction` on `LocalDeclarationStatement` — SSA008 for locals, which `RegisterSymbolAction` never visits and whose `//language=` annotation lives in trivia rather than on the symbol.
 - `RegisterOperationBlockAction` — SSA009, which decides once per member over every return (expression bodies included).
 
