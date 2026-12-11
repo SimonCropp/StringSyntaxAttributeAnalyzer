@@ -332,7 +332,7 @@ static class Rules
         Location location,
         ISymbol? fixTarget,
         SyntaxInfo info,
-        string[] messageArgs) =>
+        object?[] messageArgs) =>
         Diagnostic.Create(
             rule,
             location,
