@@ -3,15 +3,22 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>true</ImplicitUsings>
     <!--
-      CS0436 fires when the generator emits types that conflict with types
-      already visible via an InternalsVisibleTo reference from UpstreamLib.
-      Treating it as an error means the build fails if the generator
-      double-emits types the downstream already sees.
+      UpstreamLib and UpstreamPolyfillLib both grant this project InternalsVisibleTo,
+      and both carry the generated types and shortcuts, as does this project. Both
+      set StringSyntaxAnalyzer_UseEmbeddedAttribute, so this project sees only its own
+      copies: one of theirs would make each use ambiguous (CS0433), or collide with
+      this project's own (CS0436, treated as an error here). This project leaves the
+      option off, since it is the upstreams' copies that have to be hidden.
     -->
     <WarningsAsErrors>CS0436</WarningsAsErrors>
+    <StringSyntaxAnalyzer_EmitShortcutAttributes>true</StringSyntaxAnalyzer_EmitShortcutAttributes>
+    <!-- SSA007 would ask for [Regex] in place of [StringSyntax(Syntax.Regex)], which is
+         kept: it is what checks StringSyntaxAttribute binds to the BCL's copy alone. -->
+    <NoWarn>$(NoWarn);SSA007</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="StringSyntaxAttributeAnalyzer" />
     <ProjectReference Include="..\UpstreamLib\UpstreamLib.csproj" />
+    <ProjectReference Include="..\UpstreamPolyfillLib\UpstreamPolyfillLib.csproj" />
   </ItemGroup>
 </Project>

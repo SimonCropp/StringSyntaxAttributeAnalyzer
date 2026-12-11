@@ -1,10 +1,11 @@
 using UpstreamLib;
+using UpstreamPolyfillLib;
 
 // Deliberately references the generator-emitted types by simple name so the
-// global using from the analyzer brings them into scope. If the generator
-// also re-emits the types locally, these unqualified references resolve
-// ambiguously between UpstreamLib's copy (visible via IVT) and this
-// assembly's copy, producing CS0436 warnings.
+// global using from the analyzer brings them into scope. UpstreamLib and
+// UpstreamPolyfillLib each carry a copy and grant this assembly InternalsVisibleTo,
+// so any copy of theirs visible here makes these references ambiguous (CS0433) or
+// collide with this assembly's own (CS0436).
 public class DownstreamSample
 {
     [StringSyntax(Syntax.Regex)]
@@ -13,9 +14,19 @@ public class DownstreamSample
     [UnionSyntax(Syntax.Json, Syntax.Xml)]
     public string Payload { get; set; } = "";
 
+    [Json]
+    public string Body { get; set; } = "";
+
+    [ReturnSyntax(Syntax.Json)]
+    public static string Build() => PolyfillHolder.Build();
+
+    [return: Json]
+    public static string Shortcut() => Build();
+
     public void Consume()
     {
         var upstream = new UpstreamHolder();
         Pattern = upstream.Pattern;
+        Pattern = new PolyfillHolder().Pattern;
     }
 }

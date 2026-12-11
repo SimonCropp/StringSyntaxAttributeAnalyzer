@@ -140,6 +140,28 @@ With the property set to `false`, the `Syntax.Globals.g.cs` file is not emitted.
 The property is wired via a `build/StringSyntaxAttributeAnalyzer.props` file that ships in the package and is imported automatically by NuGet.
 
 
+## Keeping generated types in their own assembly (opt-in)
+
+The generator writes `UnionSyntaxAttribute`, `ReturnSyntaxAttribute`, `Syntax`, the shortcut attributes and, on target frameworks without one, `StringSyntaxAttribute` into every project that references this package, as `internal` types. `InternalsVisibleTo` exposes them like any other internal type. A test project that sees the internals of two libraries therefore sees two copies of each, and every `[ReturnSyntax]`, `[Json]` or `Syntax.Json` it writes fails with `CS0433`. A `net8.0` project that sees the internals of a `netstandard2.0` library finds the library's `StringSyntaxAttribute` beside the BCL's, with the same error.
+
+To keep a project's copies to itself, set this MSBuild property:
+
+```xml
+<PropertyGroup>
+  <StringSyntaxAnalyzer_UseEmbeddedAttribute>true</StringSyntaxAnalyzer_UseEmbeddedAttribute>
+</PropertyGroup>
+```
+
+The generator then marks each type `[Microsoft.CodeAnalysis.Embedded]`, which hides it from every other assembly, including one granted `InternalsVisibleTo`. Set it on the libraries whose internals other projects see. The project that sees them can leave it off: it generates its own copy and sees no other.
+
+This has two consequences:
+
+- A friend assembly that uses these types references this package itself. It cannot borrow a library's copy through `InternalsVisibleTo`. That is why the property is off by default.
+- The analyzer still reads annotations across assemblies. It matches `[ReturnSyntax]`, `[UnionSyntax]` and the shortcuts by name, so it reads them from a library's metadata.
+
+With the property set, the generator also writes `Microsoft.CodeAnalysis.EmbeddedAttribute`, as Roslyn's `AddEmbeddedAttributeDefinition()` writes it, so the two merge when another generator adds Roslyn's. It skips its own when the project already declares one, as Polyfill does with `PolyUseEmbeddedAttribute`. On compilers older than Roslyn 4.14 (before the .NET 9.0.300 SDK), the generator's definition also marks itself, which those compilers need. There, a second generator that does the same in the project, such as StrongIdAnalyzer with its own embedded option on, fails with `CS0579`.
+
+
 ## Shortcut attributes (opt-in)
 
 For a more concise syntax, the package can emit one attribute per known constant — `[Html]` as a shortcut for `[StringSyntax(Syntax.Html)]`, `[Regex]` for `[StringSyntax(Syntax.Regex)]`, and so on for every entry on the `Syntax` class (`Json`, `Xml`, `Sql`, `Yaml`, `Csv`, `Markdown`, `Email`, `Uri`, `Text`, and the BCL format names such as `DateTimeFormat`, `NumericFormat`, `CompositeFormat`, etc.).
