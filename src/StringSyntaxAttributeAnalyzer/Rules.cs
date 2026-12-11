@@ -119,6 +119,16 @@ static class Rules
         description: "Every return in the body resolves to the same annotated syntax, but the member's own signature carries none, so callers see an unannotated string and the syntax stops at the API boundary. Annotate the return. Apply mechanically with: dotnet format analyzers --diagnostics SSA009.",
         helpLinkUri: helpRoot + "SSA009.md");
 
+    static DiagnosticDescriptor taggedOnlyByName = new(
+        id: "SSA010",
+        title: "Member visible to other assemblies is tagged only by its name",
+        messageFormat: "{0} is visible outside its assembly and takes \"{1}\" from its name alone, which only this analyzer reads. Fix: add {2} to {0}{3}.",
+        category: "StringSyntaxAttribute.Usage",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: "Name conventions are opted in, so this analyzer reads the syntax from the name. Callers in other assemblies do not get it that way: an IDE highlighting a literal at a call site, and every other analyzer, read [StringSyntax] and nothing else. Annotate the declaration; SSA008 never reports that annotation as redundant on a member other assemblies can see. Apply mechanically with: dotnet format analyzers --diagnostics SSA010.",
+        helpLinkUri: helpRoot + "SSA010.md");
+
     public static readonly ImmutableArray<DiagnosticDescriptor> All =
     [
         formatMismatch,
@@ -129,7 +139,8 @@ static class Rules
         singletonUnion,
         redundantStringSyntax,
         redundantByConvention,
-        missingReturnAnnotation
+        missingReturnAnnotation,
+        taggedOnlyByName
     ];
 
     // SSA001. No codefix — picking which side is wrong requires judgement, so there is
@@ -323,6 +334,33 @@ static class Rules
                 FormatAttribute([value], symbol),
                 Site(identifierLocation, symbol)
             ]));
+
+    // SSA010. Same layout as SSA009: reported on the identifier, with the declaration
+    // carried as the fix site and the value in the bag.
+    public static void ReportTaggedOnlyByName(
+        SymbolAnalysisContext context,
+        ISymbol symbol,
+        string value)
+    {
+        var location = symbol.Locations.FirstOrDefault();
+        if (location is null)
+        {
+            return;
+        }
+
+        context.ReportDiagnostic(Diagnostic.Create(
+            taggedOnlyByName,
+            location,
+            additionalLocations: GetAdditionalLocations(symbol),
+            properties: ImmutableDictionary<string, string?>.Empty.Add(ValueKey, value),
+            messageArgs:
+            [
+                DescribeSymbol(symbol),
+                value,
+                FormatAttribute([value], symbol),
+                Site(location, symbol)
+            ]));
+    }
 
     // Shared shape for SSA002/SSA003: the diagnostic carries the values to apply plus
     // the declaration to apply them to. The two rules order their message arguments

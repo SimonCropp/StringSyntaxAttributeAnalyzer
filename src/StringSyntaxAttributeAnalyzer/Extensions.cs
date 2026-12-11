@@ -347,6 +347,35 @@ static class Extensions
             _ => null
         };
 
+    // True when another assembly can reach the symbol: it and every type around it
+    // are public, protected or protected internal. A parameter is as visible as the
+    // member it belongs to, so a lambda's or a local function's never is. Internal
+    // counts as hidden even where InternalsVisibleTo opens it: a friend assembly is
+    // built by the same people, usually with this analyzer.
+    public static bool IsVisibleOutsideAssembly(this ISymbol symbol)
+    {
+        var current = symbol;
+        if (current is IParameterSymbol parameter)
+        {
+            current = parameter.ContainingSymbol;
+        }
+
+        while (current is not null and not INamespaceSymbol)
+        {
+            if (current.DeclaredAccessibility is not (
+                Accessibility.Public or
+                Accessibility.Protected or
+                Accessibility.ProtectedOrInternal))
+            {
+                return false;
+            }
+
+            current = current.ContainingSymbol;
+        }
+
+        return true;
+    }
+
     public static IParameterSymbol? FindPrimaryConstructorParameter(this IPropertySymbol property)
     {
         var type = property.ContainingType;

@@ -7,12 +7,12 @@ public class NameConventionsTests
         // parameter should not raise SSA002 — the convention satisfies the target.
         var source =
             """
-            public class Target
+            class Target
             {
                 public void Consume([StringSyntax(StringSyntaxAttribute.Uri)] string value) { }
             }
 
-            public class Holder
+            class Holder
             {
                 public string Url { get; set; }
 
@@ -80,12 +80,12 @@ public class NameConventionsTests
     {
         var source =
             """
-            public class Target
+            class Target
             {
                 public void Consume([StringSyntax(StringSyntaxAttribute.Uri)] string value) { }
             }
 
-            public class Holder
+            class Holder
             {
                 public void Use(Target target, string pageUrl) => target.Consume(pageUrl);
             }
@@ -101,7 +101,7 @@ public class NameConventionsTests
         // Both sides convention-promote, but to different values → SSA001.
         var source =
             """
-            public class Holder
+            class Holder
             {
                 public string Url { get; set; }
                 public string Html { get; set; }
@@ -144,7 +144,7 @@ public class NameConventionsTests
     {
         var source =
             """
-            public class Holder
+            class Holder
             {
                 [StringSyntax(StringSyntaxAttribute.Uri)]
                 public string Url { get; set; }
@@ -161,7 +161,7 @@ public class NameConventionsTests
     {
         var source =
             """
-            public class Holder
+            class Holder
             {
                 public void Use([StringSyntax("Html")] string pageHtml) { }
             }
@@ -402,6 +402,204 @@ public class NameConventionsTests
 
         var diagnostics = await GetDiagnostics(source, conventions: true);
         await Assert.That(diagnostics.Any(_ => _.Id == "SSA002")).IsTrue();
+    }
+
+    [Test]
+    public async Task Convention_AnnotatedPublicMember_DoesNotFireSSA008()
+    {
+        // Callers in other assemblies read the attribute and never the name, so on a
+        // member they can see the attribute is not redundant.
+        var source =
+            """
+            public class Holder
+            {
+                [StringSyntax("Html")]
+                public string PageHtml { get; set; } = "";
+
+                public void Use([StringSyntax("Uri")] string url) { }
+
+                protected void Load([StringSyntax("Json")] string json) { }
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, conventions: true);
+        await Assert.That(diagnostics.Length).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Convention_AnnotatedHiddenMemberOfPublicType_FiresSSA008()
+    {
+        var source =
+            """
+            public class Holder
+            {
+                void Use([StringSyntax("Uri")] string url) { }
+
+                internal void Load([StringSyntax("Json")] string json) { }
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, conventions: true);
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA008", "SSA008"]);
+    }
+
+    [Test]
+    public async Task Convention_UnannotatedPublicMember_FiresSSA010()
+    {
+        var source =
+            """
+            public class Holder
+            {
+                public string PageHtml { get; set; } = "";
+
+                public const string DocsUrl = "https://example.com";
+
+                public void Load(string json) { }
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, conventions: true);
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA010", "SSA010", "SSA010"]);
+        await Assert.That(diagnostics.Select(_ => _.Properties["StringSyntaxValue"]!)).IsEquivalentTo(["Html", "Uri", "Json"]);
+    }
+
+    [Test]
+    public async Task Convention_UnannotatedPublicMember_WithoutConventions_NoSSA010()
+    {
+        var source =
+            """
+            public class Holder
+            {
+                public string PageHtml { get; set; } = "";
+
+                public void Load(string json) { }
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, conventions: false);
+        await Assert.That(diagnostics.Length).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Convention_UnannotatedMemberHiddenFromOtherAssemblies_NoSSA010()
+    {
+        var source =
+            """
+            public class Holder
+            {
+                internal string PageHtml { get; set; } = "";
+
+                private protected void Load(string json) { }
+
+                public void Use()
+                {
+                    System.Action<string> log = url => { };
+                    void Local(string xml) { }
+                    Local("");
+                }
+            }
+
+            class Hidden
+            {
+                public string PageHtml { get; set; } = "";
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, conventions: true);
+        await Assert.That(diagnostics.Length).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Convention_PublicRecordPositionalParameter_FiresSSA010Once()
+    {
+        // The parameter declares the property too, and an attribute on it covers both, so
+        // the property is not reported a second time.
+        var source =
+            """
+            public record Page(string Html);
+            """;
+
+        var diagnostics = await GetDiagnostics(source, conventions: true);
+        await Assert.That(diagnostics.Length).IsEqualTo(1);
+        await Assert.That(diagnostics[0].Id).IsEqualTo("SSA010");
+    }
+
+    [Test]
+    public async Task Convention_PublicMultiDeclaratorField_NoSSA010()
+    {
+        // One attribute would tag both declarators, so there is nothing to fix with.
+        var source =
+            """
+            public class Holder
+            {
+                public string url = "", html = "";
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, conventions: true);
+        await Assert.That(diagnostics.Length).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Convention_MembersHoldingNoText_AreNotTagged()
+    {
+        // An enum member named `Sql`, a `Uri Url` and a `bool isJson` hold no text, so
+        // their names give them no syntax. Each of these calls reported SSA003.
+        var source =
+            """
+            public enum Kind { Sql, Plain }
+
+            class Target
+            {
+                public void Add(Kind content) { }
+
+                public void Open(System.Uri target) { }
+
+                public void Flag(bool enabled) { }
+            }
+
+            class Holder
+            {
+                System.Uri Url { get; } = new("https://example.com");
+
+                void Use(Target target, bool isJson)
+                {
+                    target.Add(Kind.Sql);
+                    target.Open(Url);
+                    target.Flag(isJson);
+                }
+            }
+
+            public class Settings
+            {
+                public Kind Sql { get; set; }
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, conventions: true);
+        await Assert.That(diagnostics.Length).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Convention_Utf8Bytes_AreTagged()
+    {
+        // UTF-8 bytes hold text, and `utf8Json` is the BCL's own name for JSON bytes.
+        var source =
+            """
+            class Target
+            {
+                public void Parse(System.ReadOnlySpan<byte> utf8Json) { }
+            }
+
+            class Holder
+            {
+                void Use(Target target, System.ReadOnlySpan<byte> payloadXml) =>
+                    target.Parse(payloadXml);
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, conventions: true);
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA001"]);
     }
 
     static Task<ImmutableArray<Diagnostic>> GetDiagnostics(string source, bool conventions)

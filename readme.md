@@ -30,8 +30,9 @@ Each rule has its own page with the message anatomy, every fix option, and the c
 | [SSA007](docs/SSA007.md) | Warning  | Yes      | Annotation can be written as a shortcut attribute (opt-in)         |
 | [SSA008](docs/SSA008.md) | Warning  | Yes      | Annotation is redundant — the name already matches a known convention (opt-in) |
 | [SSA009](docs/SSA009.md) | Warning  | Yes      | Member returns an annotated value but has no return annotation     |
+| [SSA010](docs/SSA010.md) | Warning  | Yes      | Member visible to other assemblies is tagged only by its name (opt-in) |
 
-SSA002, SSA003, and SSA005 ship a code fix that adds `[StringSyntax("<value>")]` to the declaration that lacks one. SSA006 rewrites the attribute in place, SSA007 swaps it for the shortcut form, SSA008 removes the redundant attribute or `//language=` comment, and SSA009 annotates the return. SSA001 and SSA004 have no fix because both sides already have attributes and picking which side is wrong requires human judgement.
+SSA002, SSA003, and SSA005 ship a code fix that adds `[StringSyntax("<value>")]` to the declaration that lacks one. SSA006 rewrites the attribute in place, SSA007 swaps it for the shortcut form, SSA008 removes the redundant attribute or `//language=` comment, SSA009 annotates the return, and SSA010 adds `[StringSyntax]` to a public member that a name convention alone tags. SSA001 and SSA004 have no fix because both sides already have attributes and picking which side is wrong requires human judgement.
 
 
 ### Reading a diagnostic
@@ -49,7 +50,7 @@ The attribute named in the `Fix:` clause is the one that fits the declaration be
 The mechanically-fixable rules can be applied across a project from the command line, without an IDE, because the code fixes ship inside the analyzer package:
 
 ```
-dotnet format analyzers --diagnostics SSA002 SSA003 SSA005 SSA006 SSA007 SSA008 SSA009
+dotnet format analyzers --diagnostics SSA002 SSA003 SSA005 SSA006 SSA007 SSA008 SSA009 SSA010
 ```
 
 SSA001 and SSA004 are left out on purpose: each has two competing fixes (re-annotate one side, or supply a different value) and only a human can tell which one is the bug. See [SSA001](docs/SSA001.md).
@@ -60,7 +61,7 @@ SSA001 and SSA004 are left out on purpose: each has two competing fixes (re-anno
 The messages and the per-rule pages are written so an agent reading a build log can act without further context. The failure mode to guard against is an agent making a warning disappear rather than fixing the bug it reports: suppressing with `#pragma`, deleting the annotation from the annotated side, or widening the target to `[UnionSyntax]` or `[StringSyntax("*")]`. The block below is ready to paste into a consumer repository's `AGENTS.md` or `CLAUDE.md` to head that off:
 
 ```md
-## StringSyntaxAttributeAnalyzer (SSA001–SSA009)
+## StringSyntaxAttributeAnalyzer (SSA001–SSA010)
 
 This project uses StringSyntaxAttributeAnalyzer to stop strings of one syntax
 (regex, JSON, HTML, SQL, ...) from flowing into slots that expect another.
@@ -87,10 +88,12 @@ https://github.com/SimonCropp/StringSyntaxAttributeAnalyzer/blob/main/docs/<ID>.
 - SSA008 (redundant annotation): delete the annotation, or rename the
   declaration if the name is the part that is wrong.
 - SSA009 (unannotated return): annotate the return.
+- SSA010 (public member tagged only by its name): add the attribute from the
+  `Fix:` clause. Do not rename the member to get rid of the warning.
 
 Apply the mechanical fixes without an IDE:
 
-    dotnet format analyzers --diagnostics SSA002 SSA003 SSA005 SSA006 SSA007 SSA008 SSA009
+    dotnet format analyzers --diagnostics SSA002 SSA003 SSA005 SSA006 SSA007 SSA008 SSA009 SSA010
 
 String literals, unannotated locals, concatenations and `await` expressions are
 deliberately not tracked; do not add annotations to make them tracked.
@@ -618,7 +621,9 @@ Format-style constants (`DateTimeFormat`, `NumericFormat`, ...) and the generic 
 
 - A name match promotes the symbol to Present at every analysis site — SSA001/SSA002/SSA003/SSA004/SSA005 reason about it as if it carried the matching attribute.
 - The convention overrides `KnownUnannotatedAssemblies` suppression: a third-party API's `string url` parameter is treated as `Uri` even though the assembly carries no `[StringSyntax]` annotations. (Names that don't match a convention still fall back to the default suppression.)
-- **SSA008** fires when an existing `[StringSyntax]`, shortcut (`[Html]`), single-value `[ReturnSyntax]`, or `//language=` comment carries the same value the name already implies. The codefix removes the redundant annotation.
+- **SSA008** fires when an existing `[StringSyntax]`, shortcut (`[Html]`), single-value `[ReturnSyntax]`, or `//language=` comment carries the same value the name already implies, on a declaration no other assembly can see. The codefix removes the redundant annotation.
+- **SSA010** fires on a property, field or parameter that other assemblies can see (`public`, `protected` or `protected internal`, in types that are too) and that only its name tags. Only this analyzer reads names: an IDE highlighting a literal at a call site, and every other analyzer, read `[StringSyntax]`. So on such a member the attribute is required rather than redundant, and the codefix adds it in its long form, never as a shortcut.
+- Conventions apply only to declarations that hold text: `string`, and `Span`, `ReadOnlySpan`, `Memory` or `ReadOnlyMemory` of `char` or `byte`. An enum member named `Sql` or a `bool isJson` gets no syntax. Arrays are left out, because a tag on a collection is read as a tag on its elements.
 - Methods and return values are excluded — a method named `GetUrl` does not propagate the convention through its return value, and `[ReturnSyntax]` annotations are never flagged as redundant by name.
 - `[UnionSyntax(...)]` is excluded — multi-value annotations cannot be replaced by a single-name convention.
 

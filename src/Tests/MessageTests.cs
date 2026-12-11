@@ -332,7 +332,7 @@ public class MessageTests
     {
         var source =
             """
-            public class Holder
+            class Holder
             {
                 [StringSyntax("Html")]
                 public string PageHtml { get; set; } = null!;
@@ -346,6 +346,26 @@ public class MessageTests
 
         await Assert.That(diagnostic.GetMessage()).IsEqualTo(
             """The "Html" annotation on property 'Holder.PageHtml' is redundant: the name already matches the Html convention. Fix: remove the annotation.""");
+    }
+
+    [Test]
+    public async Task SSA010_TaggedOnlyByName()
+    {
+        var source =
+            """
+            public class Holder
+            {
+                public string PageHtml { get; set; } = null!;
+            }
+            """;
+
+        var diagnostic = await Single(
+            source,
+            "SSA010",
+            editorConfig: "stringsyntax.name_conventions = true");
+
+        await Assert.That(diagnostic.GetMessage()).IsEqualTo(
+            """property 'Holder.PageHtml' is visible outside its assembly and takes "Html" from its name alone, which only this analyzer reads. Fix: add [StringSyntax("Html")] to property 'Holder.PageHtml' (line 3).""");
     }
 
     [Test]
