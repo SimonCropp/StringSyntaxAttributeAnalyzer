@@ -11,5 +11,6 @@
   <Project Path="NoGlobalUsingsConsumer/NoGlobalUsingsConsumer.csproj" />
   <Project Path="SourceOnlyAttributeConsumer/SourceOnlyAttributeConsumer.csproj" />
   <Project Path="UpstreamLib/UpstreamLib.csproj" />
+  <Project Path="UpstreamPolyfillLib/UpstreamPolyfillLib.csproj" />
   <Project Path="UpstreamReferencingConsumer/UpstreamReferencingConsumer.csproj" />
 </Solution>

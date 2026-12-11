@@ -156,9 +156,9 @@ public class SyntaxConstantsGeneratorTests
     [Test]
     public async Task SkipsTypesEmit_WhenAttributeVisibleFromReference()
     {
-        // Simulate an upstream assembly that already exposes
-        // StringSyntaxAttributeAnalyzer.UnionSyntaxAttribute (public here stands
-        // in for InternalsVisibleTo).
+        // Simulate an upstream built with an older version of this package, whose
+        // StringSyntaxAttributeAnalyzer.UnionSyntaxAttribute has no [Embedded] (public
+        // here stands in for InternalsVisibleTo). A second copy would collide with it.
         var upstreamSource =
             """
             namespace StringSyntaxAttributeAnalyzer;
@@ -254,6 +254,198 @@ public class SyntaxConstantsGeneratorTests
         await Assert.That(text.Contains("namespace System.Diagnostics.CodeAnalysis")).IsTrue();
         await Assert.That(text.Contains("sealed class StringSyntaxAttribute")).IsTrue();
         await Assert.That(text.Contains("public const string Json = nameof(Json)")).IsTrue();
+        await Assert.That(text.Contains("Microsoft.CodeAnalysis.Embedded")).IsFalse();
+    }
+
+    [Test]
+    public async Task UseEmbeddedAttribute_NotSet_MarksNothing()
+    {
+        var compilation = BuildCompilation("public class Dummy {}");
+        var runResult = WithShortcuts(embed: false).RunGenerators(compilation).GetRunResult();
+
+        await Assert.That(runResult.GeneratedTrees.Any(_ => _.FilePath.EndsWith("Syntax.Embedded.g.cs"))).IsFalse();
+        await Assert.That(runResult.GeneratedTrees.Any(_ => _.ToString().Contains("Microsoft.CodeAnalysis.Embedded"))).IsFalse();
+    }
+
+    [Test]
+    public async Task UseEmbeddedAttribute_True_MarksEveryType()
+    {
+        var compilation = BuildCompilation("public class Dummy {}");
+        var runResult = WithShortcuts(embed: true).RunGenerators(compilation).GetRunResult();
+
+        var types = runResult.GeneratedTrees.Single(_ => _.FilePath.EndsWith("Syntax.Types.g.cs")).ToString();
+        var shortcuts = runResult.GeneratedTrees.Single(_ => _.FilePath.EndsWith("Syntax.Shortcuts.g.cs")).ToString();
+        // UnionSyntaxAttribute, ReturnSyntaxAttribute and Syntax, then one per shortcut.
+        await Assert.That(Regex.Matches(types, Regex.Escape("[global::Microsoft.CodeAnalysis.Embedded]")).Count).IsEqualTo(3);
+        await Assert.That(Regex.Matches(shortcuts, Regex.Escape("[global::Microsoft.CodeAnalysis.Embedded]")).Count).IsEqualTo(19);
+        await Assert.That(runResult.GeneratedTrees.Any(_ => _.FilePath.EndsWith("Syntax.Embedded.g.cs"))).IsTrue();
+    }
+
+    // An assembly that sees the internals of two consumers of this package sees two
+    // copies of every generated type, so [ReturnSyntax], Syntax.X and the shortcuts all
+    // fail with CS0433. Where the upstreams opt into [Embedded], the downstream's own
+    // copy is the only one it sees. On the 4.11 floor, which these tests compile with,
+    // the generated EmbeddedAttribute has to mark itself as well, or it reaches the
+    // friend and collides with the friend's own (CS0436).
+    [Test]
+    public async Task GeneratedTypes_StayPrivate_WhenTwoReferencesGrantInternalsVisibleTo()
+    {
+        var source =
+            """
+            public class Consumer
+            {
+                [StringSyntax(Syntax.Json)]
+                public string Body { get; set; }
+
+                [UnionSyntax(Syntax.Json, Syntax.Xml)]
+                public string Payload { get; set; }
+
+                [Json]
+                public string Shortcut { get; set; }
+
+                [ReturnSyntax(Syntax.Json)]
+                public string Both() => First.Api.Get() + Second.Api.Get();
+
+                [return: Json]
+                public string Short() => Both();
+            }
+            """;
+
+        var (updated, generated) = RunDownstream(source, Upstream("First"), Upstream("Second"));
+
+        await Assert.That(generated.Contains("Syntax.Types.g.cs")).IsTrue();
+        await Assert.That(generated.Contains("Syntax.Shortcuts.g.cs")).IsTrue();
+        await Assert.That(generated.Contains("Syntax.Embedded.g.cs")).IsTrue();
+        await Assert.That(Problems(updated)).IsEqualTo("");
+    }
+
+    // It is the upstreams that have to opt in: their copies are what the friend would
+    // otherwise see. A friend that did not opt in still generates its own.
+    [Test]
+    public async Task GeneratedTypes_Emitted_WhenOnlyTheUpstreamsOptedIn()
+    {
+        var source =
+            """
+            public class Consumer
+            {
+                [Json]
+                public string Shortcut { get; set; }
+
+                [ReturnSyntax(Syntax.Json)]
+                public string Both() => First.Api.Get() + Second.Api.Get();
+            }
+            """;
+
+        var (updated, generated) = RunDownstream(source, embed: false, Upstream("First"), Upstream("Second"));
+
+        await Assert.That(generated.Contains("Syntax.Types.g.cs")).IsTrue();
+        await Assert.That(generated.Contains("Syntax.Embedded.g.cs")).IsFalse();
+        await Assert.That(Problems(updated)).IsEqualTo("");
+    }
+
+    // The price of [Embedded]: a friend assembly that does not reference this package
+    // can no longer borrow an upstream's copy through InternalsVisibleTo.
+    [Test]
+    public async Task GeneratedTypes_HiddenFromFriendWithoutThePackage()
+    {
+        var compilation = CSharpCompilation.Create(
+            "Downstream",
+            [CSharpSyntaxTree.ParseText("public class Consumer { public string Name = StringSyntaxAttributeAnalyzer.Syntax.Json; }")],
+            [.. TrustedPlatformReferences.All, Upstream("First")],
+            new(OutputKind.DynamicallyLinkedLibrary));
+
+        var errors = compilation
+            .GetDiagnostics()
+            .Where(_ => _.Severity == DiagnosticSeverity.Error)
+            .Select(_ => _.Id);
+        await Assert.That(string.Join(",", errors)).IsEqualTo("CS0234");
+    }
+
+    // SSA007 and the shortcut fixes look the shortcuts up by name, which found nothing
+    // while two references exposed a copy each. The compilation's own copy now wins.
+    [Test]
+    public async Task Shortcuts_Found_WhenTwoReferencesGrantInternalsVisibleTo()
+    {
+        var source =
+            """
+            public class Consumer
+            {
+                [StringSyntax(Syntax.Json)]
+                public string Body { get; set; }
+            }
+            """;
+
+        var (updated, _) = RunDownstream(source, Upstream("First"), Upstream("Second"));
+
+        var diagnostics = await updated
+            .WithAnalyzers([new MismatchAnalyzer()])
+            .GetAnalyzerDiagnosticsAsync();
+        await Assert.That(string.Join(",", diagnostics.Select(_ => _.Id))).IsEqualTo("SSA007");
+    }
+
+    // Polyfill's PolyUseEmbeddedAttribute, or the consumer's own definition. A second
+    // one would merge as a partial declaration, but one that is not partial would not.
+    [Test]
+    public async Task SkipsEmbeddedAttribute_WhenCompilationDeclaresIt()
+    {
+        var source =
+            """
+            namespace Microsoft.CodeAnalysis
+            {
+                sealed class EmbeddedAttribute : System.Attribute
+                {
+                }
+            }
+
+            public class Consumer
+            {
+                [ReturnSyntax(Syntax.Json)]
+                public string Body() => "{}";
+            }
+            """;
+
+        var (updated, generated) = RunDownstream(source);
+
+        await Assert.That(generated.Contains("Syntax.Embedded.g.cs")).IsFalse();
+        await Assert.That(Problems(updated)).IsEqualTo("");
+    }
+
+    // Roslyn 4.14's AddEmbeddedAttributeDefinition() adds this exact text. Another
+    // generator calling it must not break a project that also references this package.
+    [Test]
+    public async Task EmbeddedAttribute_MergesWithRoslynsDefinition()
+    {
+        var compilation = CSharpCompilation.Create(
+            "Downstream",
+            [CSharpSyntaxTree.ParseText("public class Consumer { [ReturnSyntax(Syntax.Json)] public string Body() => \"{}\"; }")],
+            TrustedPlatformReferences.All,
+            new(OutputKind.DynamicallyLinkedLibrary));
+
+        var driver = CSharpGeneratorDriver.Create(
+            generators: [new SyntaxConstantsGenerator().AsSourceGenerator(), new RoslynEmbeddedAttributeGenerator().AsSourceGenerator()],
+            additionalTexts: [],
+            parseOptions: null,
+            optionsProvider: new OptOutOptionsProvider(useEmbeddedAttributeValue: "true"));
+        driver.RunGeneratorsAndUpdateCompilation(compilation, out var updated, out var generatorDiagnostics);
+
+        await Assert.That(generatorDiagnostics.Length).IsEqualTo(0);
+        await Assert.That(Problems(updated)).IsEqualTo("");
+    }
+
+    sealed class RoslynEmbeddedAttributeGenerator :
+        IIncrementalGenerator
+    {
+        public void Initialize(IncrementalGeneratorInitializationContext context) =>
+            context.RegisterPostInitializationOutput(_ => _.AddSource(
+                "Microsoft.CodeAnalysis.EmbeddedAttribute",
+                """
+                namespace Microsoft.CodeAnalysis
+                {
+                    internal sealed partial class EmbeddedAttribute : global::System.Attribute
+                    {
+                    }
+                }
+                """));
     }
 
     // netstandard2.0 and net4x default to C# 7.3, and net6/net7 to C# 10/11 — the exact
@@ -309,16 +501,96 @@ public class SyntaxConstantsGeneratorTests
             TrustedPlatformReferences.All,
             new(OutputKind.DynamicallyLinkedLibrary));
 
-        // Shortcuts opted in so every generated file participates, not just the default two.
+        // Shortcuts and [Embedded] opted in so every generated file participates, not just
+        // the default two.
         var driver = CSharpGeneratorDriver.Create(
             generators: [new SyntaxConstantsGenerator().AsSourceGenerator()],
             additionalTexts: [],
             parseOptions: parseOptions,
-            optionsProvider: new OptOutOptionsProvider(emitShortcutAttributesValue: "true"));
+            optionsProvider: new OptOutOptionsProvider(emitShortcutAttributesValue: "true", useEmbeddedAttributeValue: "true"));
 
         driver.RunGeneratorsAndUpdateCompilation(compilation, out var updated, out var generatorDiagnostics);
         return (updated, generatorDiagnostics);
     }
+
+    // A library that ran this generator with shortcuts and [Embedded] on, granting
+    // InternalsVisibleTo to the Downstream assembly that RunDownstream compiles.
+    static MetadataReference Upstream(string name)
+    {
+        var source =
+            $$"""
+            [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Downstream")]
+
+            namespace {{name}}
+            {
+                public static class Api
+                {
+                    [ReturnSyntax(Syntax.Json)]
+                    public static string Get() => "{}";
+
+                    [Json]
+                    internal static string Shortcut = "{}";
+                }
+            }
+            """;
+        var compilation = CSharpCompilation.Create(
+            name,
+            [CSharpSyntaxTree.ParseText(source)],
+            TrustedPlatformReferences.All,
+            new(OutputKind.DynamicallyLinkedLibrary));
+        WithShortcuts(embed: true).RunGeneratorsAndUpdateCompilation(compilation, out var updated, out _);
+
+        using var stream = new MemoryStream();
+        var emit = updated.Emit(stream);
+        if (!emit.Success)
+        {
+            throw new($"{name} failed to compile:\n{string.Join('\n', emit.Diagnostics)}");
+        }
+
+        return MetadataReference.CreateFromImage(stream.ToArray());
+    }
+
+    static (Compilation Updated, string[] Generated) RunDownstream(
+        string source,
+        params MetadataReference[] upstreams) =>
+        RunDownstream(source, embed: true, upstreams);
+
+    static (Compilation Updated, string[] Generated) RunDownstream(
+        string source,
+        bool embed,
+        params MetadataReference[] upstreams)
+    {
+        var compilation = CSharpCompilation.Create(
+            "Downstream",
+            [CSharpSyntaxTree.ParseText(source)],
+            [.. TrustedPlatformReferences.All, .. upstreams],
+            new(OutputKind.DynamicallyLinkedLibrary));
+        var driver = WithShortcuts(embed).RunGeneratorsAndUpdateCompilation(compilation, out var updated, out _);
+        var generated = driver
+            .GetRunResult()
+            .GeneratedTrees
+            .Select(_ => Path.GetFileName(_.FilePath))
+            .ToArray();
+        return (updated, generated);
+    }
+
+    static GeneratorDriver WithShortcuts(bool embed) =>
+        CSharpGeneratorDriver.Create(
+            generators: [new SyntaxConstantsGenerator().AsSourceGenerator()],
+            additionalTexts: [],
+            parseOptions: null,
+            optionsProvider: new OptOutOptionsProvider(
+                emitShortcutAttributesValue: "true",
+                useEmbeddedAttributeValue: embed ? "true" : null));
+
+    // Every warning and error, one per line, so a failed assertion shows them all.
+    static string Problems(Compilation compilation) =>
+        string.Join(
+            "\n",
+            compilation
+                .GetDiagnostics()
+                .Where(_ => _.Severity >= DiagnosticSeverity.Warning)
+                .Select(_ => $"{_.Id}: {_.GetMessage()}"));
 
     static GeneratorDriverRunResult RunGenerator(string source)
     {

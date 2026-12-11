@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- netstandard2.0 has no StringSyntaxAttribute, so the generator polyfills it here.
+         UpstreamReferencingConsumer, on net10.0, sees that copy through
+         InternalsVisibleTo beside the BCL's, and without [Embedded] the two collide
+         (CS0433) on every [StringSyntax] it writes. -->
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <StringSyntaxAnalyzer_EmitShortcutAttributes>true</StringSyntaxAnalyzer_EmitShortcutAttributes>
+    <StringSyntaxAnalyzer_UseEmbeddedAttribute>true</StringSyntaxAnalyzer_UseEmbeddedAttribute>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="StringSyntaxAttributeAnalyzer" />
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>UpstreamReferencingConsumer</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+</Project>

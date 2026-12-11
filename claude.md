@@ -103,11 +103,22 @@ SSA001 has no codefix by design — picking which side to edit requires human ju
 
 The codefix inserts `global::System.Diagnostics.CodeAnalysis.StringSyntax(...)` with `Simplifier.Annotation`, then pipes the document through `ImportAdder.AddImportsAsync` → `Simplifier.ReduceAsync` → `Formatter.FormatAsync`. This produces `[StringSyntax("X")]` when the namespace is imported, the fully-qualified form otherwise — consumer choice. The literal value (not `StringSyntaxAttribute.Regex`) matches what the analyzer reads back via `ConstructorArguments[0].Value as string`, so round-trip is trivial.
 
+### `[Embedded]` generated types (opt-in)
+
+With `StringSyntaxAnalyzer_UseEmbeddedAttribute=true`, `SyntaxConstantsGenerator` marks every type it emits `[Microsoft.CodeAnalysis.Embedded]`, so a friend assembly (`InternalsVisibleTo`) never sees that project's copy and generates its own. The bodies carry the mark (`embeddedMark`) and `Embed` takes it out when the property is off, so the default output is what it was before. It is opt-in because a friend that does not reference the package can no longer borrow the types. The generator also emits `EmbeddedAttribute` itself (`Syntax.Embedded.g.cs`, only with the property, skipped where the compilation declares one): Roslyn 4.14's `AddEmbeddedAttributeDefinition()` text, plus `[Embedded]` on the attribute itself when the running compiler is older than 4.14 (`compilerMarksEmbedded`). Keep all three:
+
+- The `internal sealed partial` form deriving from `global::System.Attribute` is what merges with Roslyn's copy, Polyfill's and StrongIdAnalyzer's, and 4.14+ refuses any other shape.
+- The self-application is for compilers before 4.14, which do not add it, so the attribute itself reaches a friend and collides with the friend's own (CS0436).
+- It is written only there because two self-marked partials fail with CS0579, which this package and StrongIdAnalyzer (same feature, `StrongIdAnalyzer_UseEmbeddedAttribute`) would hit in one project. 4.14+ marks a source definition on its own. The unit tests run on 4.11 and see the self-marked form; the integration tests run the SDK's compiler and see the plain one.
+
+`IsExposedByReference` ignores referenced copies that carry `[Embedded]`, whatever this project's setting, since nothing can bind to them. A copy without it is exposed, and the generator still skips its own then, as before. The analyzer reads annotations by name, and Roslyn resolves an embedded attribute's class from metadata, so cross-assembly reading is unaffected. `UpstreamReferencingConsumer` (option off), over `UpstreamLib` and the `netstandard2.0` `UpstreamPolyfillLib` (both on), is the integration guard: against the published 1.4.4 it fails with CS0433.
+
 ### IntegrationTests
 
 `IntegrationTests/` is a parallel tree with its own `nuget.config` pointing at `../nugets` and its own `Directory.Packages.props` pinning `StringSyntaxAttributeAnalyzer` to `$(Version)` (imported from `src/Directory.Build.props`). The tests consume the **packed nupkg**, not the project output — this is what catches packaging bugs that the src/ unit tests can't.
 
 - `ConsumeTests.MatchingStringSyntaxBuildsClean` — `WarningsAsErrors=SSA001;SSA002;SSA003` in the csproj, so any analyzer false-positive fails the build.
+- A repack under a version the global packages folder already holds is never used: NuGet takes the cached copy. Pass a throwaway four-part version to both builds (`-p:Version=1.4.4.1`, which `AssemblyVersion` accepts and no release uses) rather than deleting the cached one, which other repositories restore.
 - `CodeFixConsumeTests.PackagedCodeFixProvider_*` — loads both DLLs from `~/.nuget/packages/stringsyntaxattributeanalyzer/<version>/analyzers/dotnet/cs/` via `Assembly.LoadFrom`, then instantiates and applies the codefix against an `AdhocWorkspace`. The version comes from an `AssemblyMetadata` attribute injected by the csproj (pinned to `$(Version)`) — scanning the package folder by name picks stale cached versions (lexical sort puts `1.0.0` above `0.1.1`).
 
 ### ProjectDefaults

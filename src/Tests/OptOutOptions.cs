@@ -1,6 +1,7 @@
 sealed class OptOutOptions(
     string? emitGlobalUsingsValue = null,
-    string? emitShortcutAttributesValue = null) :
+    string? emitShortcutAttributesValue = null,
+    string? useEmbeddedAttributeValue = null) :
     AnalyzerConfigOptions
 {
     public override bool TryGetValue(string key, [NotNullWhen(true)] out string? value)
@@ -16,6 +17,13 @@ sealed class OptOutOptions(
             emitShortcutAttributesValue is not null)
         {
             value = emitShortcutAttributesValue;
+            return true;
+        }
+
+        if (key == "build_property.StringSyntaxAnalyzer_UseEmbeddedAttribute" &&
+            useEmbeddedAttributeValue is not null)
+        {
+            value = useEmbeddedAttributeValue;
             return true;
         }
 

@@ -3,5 +3,6 @@
   <ItemGroup>
     <CompilerVisibleProperty Include="StringSyntaxAnalyzer_EmitGlobalUsings" />
     <CompilerVisibleProperty Include="StringSyntaxAnalyzer_EmitShortcutAttributes" />
+    <CompilerVisibleProperty Include="StringSyntaxAnalyzer_UseEmbeddedAttribute" />
   </ItemGroup>
 </Project>
