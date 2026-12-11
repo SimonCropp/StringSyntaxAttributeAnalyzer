@@ -8,7 +8,7 @@
       of the three convention paths (source promotion, target promotion,
       redundant-attribute detection) breaks the build.
     -->
-    <WarningsAsErrors>SSA001;SSA002;SSA003;SSA008</WarningsAsErrors>
+    <WarningsAsErrors>SSA001;SSA002;SSA003;SSA008;SSA010</WarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="StringSyntaxAttributeAnalyzer" />

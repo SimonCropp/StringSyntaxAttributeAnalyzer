@@ -1923,7 +1923,7 @@ public class MismatchAnalyzerTests
     {
         var source =
             """
-            public class Holder
+            class Holder
             {
                 public void Use([Html] string html) { }
             }
@@ -1947,7 +1947,7 @@ public class MismatchAnalyzerTests
         // attribute.
         var source =
             """
-            public class Holder
+            class Holder
             {
                 public void Use([StringSyntax("Html")] string html) { }
             }
@@ -1959,6 +1959,49 @@ public class MismatchAnalyzerTests
             emitShortcutAttributes: true);
 
         await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA008"]);
+    }
+
+    [Test]
+    public async Task StringSyntax_OptedIn_MatchesNameConvention_OnPublicMember_ReportsOnlySSA007()
+    {
+        // On a member other assemblies see, SSA008 leaves the attribute alone, so only
+        // SSA007's rewrite is offered.
+        var source =
+            """
+            public class Holder
+            {
+                [StringSyntax("Html")]
+                public string PageHtml { get; set; } = "";
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(
+            source,
+            editorConfig: "stringsyntax.name_conventions = enabled",
+            emitShortcutAttributes: true);
+
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA007"]);
+    }
+
+    [Test]
+    public async Task ShortcutAttribute_OnPublicMember_MatchesNameConvention_NoSSA008OrSSA010()
+    {
+        // A shortcut is an annotation, so SSA010 has nothing to ask for.
+        var source =
+            """
+            public class Holder
+            {
+                [Html]
+                public string PageHtml { get; set; } = "";
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(
+            source,
+            editorConfig: "stringsyntax.name_conventions = enabled",
+            emitShortcutAttributes: true);
+
+        await Assert.That(diagnostics.Length).IsEqualTo(0);
     }
 
     [Test]
@@ -4135,7 +4178,7 @@ public class MismatchAnalyzerTests
         """
         using System.Text.RegularExpressions;
 
-        public class Holder
+        class Holder
         {
             public void Use([StringSyntax("Regex")] string regex) { }
         }

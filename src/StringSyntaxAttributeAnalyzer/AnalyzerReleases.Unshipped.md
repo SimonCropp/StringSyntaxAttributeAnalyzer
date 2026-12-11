@@ -11,3 +11,4 @@ SSA006 | StringSyntaxAttribute.Usage | Warning | UnionSyntax with a single optio
 SSA007 | StringSyntaxAttribute.Usage | Warning | StringSyntax can be replaced with a shortcut attribute
 SSA008 | StringSyntaxAttribute.Usage | Warning | StringSyntax annotation is redundant due to a name convention
 SSA009 | StringSyntaxAttribute.Usage | Warning | Member returns a tagged value but has no return annotation
+SSA010 | StringSyntaxAttribute.Usage | Warning | Member visible to other assemblies is tagged only by its name

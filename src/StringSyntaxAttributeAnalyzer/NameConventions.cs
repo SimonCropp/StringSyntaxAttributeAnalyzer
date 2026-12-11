@@ -34,8 +34,51 @@ static class NameConventions
     // through here rather than reaching for `.Name`, so the underscore rule below is
     // applied uniformly — a field that is Present-by-name on one path and bare on
     // another produces contradictory diagnostics.
-    public static bool TryMatch(ISymbol symbol, [NotNullWhen(true)] out string? value) =>
-        TryMatch(ConventionName(symbol), out value);
+    public static bool TryMatch(ISymbol symbol, [NotNullWhen(true)] out string? value)
+    {
+        if (!HoldsText(symbol.GetTargetType()))
+        {
+            value = null;
+            return false;
+        }
+
+        return TryMatch(ConventionName(symbol), out value);
+    }
+
+    // A name says what text a member holds, so it gives a syntax only to a member that
+    // holds text: a string, or a span or memory of its characters or UTF-8 bytes
+    // (`utf8Json` is the BCL's own name for JSON bytes). An enum member named `Sql`, a
+    // `bool isJson` and a `Uri url` hold no text, and reading them as tagged reported
+    // flows of enums and flags as dropped syntaxes. Arrays are left out because the
+    // flow rules read a tag on any collection as a tag on its elements.
+    static bool HoldsText(ITypeSymbol? type)
+    {
+        if (type is null)
+        {
+            return false;
+        }
+
+        if (type.SpecialType == SpecialType.System_String)
+        {
+            return true;
+        }
+
+        return type is INamedTypeSymbol
+               {
+                   IsGenericType: true,
+                   Name: "Span" or "ReadOnlySpan" or "Memory" or "ReadOnlyMemory",
+                   ContainingNamespace:
+                   {
+                       Name: "System",
+                       ContainingNamespace.IsGlobalNamespace: true
+                   },
+                   TypeArguments: [var element]
+               } &&
+               IsCharOrByte(element);
+    }
+
+    static bool IsCharOrByte(ITypeSymbol type) =>
+        type.SpecialType is SpecialType.System_Char or SpecialType.System_Byte;
 
     // A field's leading underscores are punctuation, not part of its name, so they are
     // stripped before matching: `_html` reads as `html`, `_pageHtml` as `pageHtml`.

@@ -95,6 +95,14 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                 _ => AnalyzeLocalForRedundantByConvention(_, conventions),
                 SyntaxKind.LocalDeclarationStatement);
 
+            // SSA010: the other side of SSA008's line. A member another assembly can
+            // see, tagged by its name alone, is tagged for this analyzer only.
+            start.RegisterSymbolAction(
+                _ => AnalyzeSymbolForTaggedOnlyByName(_, conventions),
+                SymbolKind.Parameter,
+                SymbolKind.Property,
+                SymbolKind.Field);
+
             // SSA009: a member body whose returns resolve to a Present-tagged
             // source, but the member itself carries no return / property
             // annotation, is silently laundering the tag at the API boundary.
@@ -216,8 +224,13 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
 
     // The value a symbol's name implies, where SSA008 applies to the symbol: name
     // conventions are on for its tree, and it is a property, field or parameter
-    // declared in source. Methods are excluded: a method name like `GetUrl` says
-    // nothing about the return value.
+    // declared in source that no other assembly can see. Methods are excluded: a
+    // method name like `GetUrl` says nothing about the return value.
+    //
+    // On a member another assembly can see, the annotation is not redundant. This
+    // analyzer reads the name, but an IDE highlighting a literal at a call site, and
+    // every other analyzer, read only [StringSyntax], so there the annotation is what
+    // callers get. SSA010 asks for it on such a member instead.
     static bool TryGetConventionValue(
         ISymbol symbol,
         NameConventionsOption conventions,
@@ -226,6 +239,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
     {
         conventionValue = null;
         if (symbol is IMethodSymbol ||
+            symbol.IsVisibleOutsideAssembly() ||
             !NameConventions.TryMatch(symbol, out var value))
         {
             return false;
@@ -282,13 +296,9 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         }
 
         var variable = declaration.Declaration.Variables[0];
-        if (!NameConventions.TryMatch(variable.Identifier.ValueText, out var conventionValue))
-        {
-            return;
-        }
-
         if (context.SemanticModel.GetDeclaredSymbol(variable, context.CancellationToken)
                 is not ILocalSymbol localSymbol ||
+            !NameConventions.TryMatch(localSymbol, out var conventionValue) ||
             !LanguageCommentReader.TryRead(localSymbol, out var commentValue))
         {
             return;
@@ -308,6 +318,60 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             conventionValue,
             "LanguageComment",
             localSymbol);
+    }
+
+    // SSA010. A property, field or parameter another assembly can see, whose syntax
+    // comes from its name alone, under name conventions. Callers' tools read only
+    // [StringSyntax], so the fix writes it.
+    static void AnalyzeSymbolForTaggedOnlyByName(
+        SymbolAnalysisContext context,
+        NameConventionsOption conventions)
+    {
+        var symbol = context.Symbol;
+        if (symbol.IsImplicitlyDeclared ||
+            !symbol.IsVisibleOutsideAssembly() ||
+            !NameConventions.TryMatch(symbol, out var value))
+        {
+            return;
+        }
+
+        var declaration = symbol.DeclaringSyntaxReferences.FirstOrDefault();
+        if (declaration is null ||
+            !conventions.IsEnabled(declaration.SyntaxTree))
+        {
+            return;
+        }
+
+        var node = declaration.GetSyntax(context.CancellationToken);
+
+        // A record's positional property is declared by its parameter, which is
+        // reported in its place: the attribute written there covers both.
+        if (symbol is IPropertySymbol &&
+            node is ParameterSyntax)
+        {
+            return;
+        }
+
+        // An attribute on a multi-declarator field (`public string url, html;`) would
+        // tag every declarator, so there is no fix to offer. Same policy as SSA008.
+        if (symbol is IFieldSymbol &&
+            node is VariableDeclaratorSyntax
+            {
+                Parent: VariableDeclarationSyntax
+                {
+                    Variables.Count: > 1
+                }
+            })
+        {
+            return;
+        }
+
+        if (GetSyntaxFromAttributes(symbol.GetAttributes()).State != SyntaxState.NotPresent)
+        {
+            return;
+        }
+
+        Rules.ReportTaggedOnlyByName(context, symbol, value);
     }
 
     static void ReportRedundantByConvention(
@@ -961,7 +1025,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                 return SyntaxInfo.Present(comment);
             }
 
-            if (conventionsEnabled && NameConventions.TryMatch(local.Name, out var conventionValue))
+            if (conventionsEnabled && NameConventions.TryMatch(local, out var conventionValue))
             {
                 return SyntaxInfo.Present(conventionValue);
             }

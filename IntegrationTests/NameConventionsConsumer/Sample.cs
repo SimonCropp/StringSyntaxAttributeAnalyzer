@@ -2,8 +2,10 @@
 // NameConventions.globalconfig) against the packed nupkg. Each scenario below
 // would fire one of SSA001/SSA002/SSA003/SSA008 (treated as errors in the
 // csproj) without the convention. Compiling clean is the test.
-
-public static class NameConventionsSample
+//
+// Internal, because a name tags a member for this analyzer only. On a member
+// other assemblies can see, SSA010 asks for the attribute.
+static class NameConventionsSample
 {
     [StringSyntax(Syntax.Uri)]
     public static string Endpoint { get; set; } = "";
@@ -35,4 +37,13 @@ public static class NameConventionsSample
     //    convention. No attribute on either side, no diagnostic.
     public static void BothSidesPromoted(string url) =>
         TakeUrl(url);
+}
+
+// 5. A member other assemblies can see keeps its attribute although its name
+//    matches: callers' tools read the attribute and not the name, so SSA008
+//    must not call it redundant, and SSA010 has nothing to ask for.
+public static class NameConventionsPublicApi
+{
+    public static void Load([StringSyntax(Syntax.Uri)] string url) =>
+        NameConventionsSample.TakeUrl(url);
 }

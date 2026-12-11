@@ -10,6 +10,7 @@ public class AddStringSyntaxCodeFixProvider : CodeFixProvider
     const string equalityMissingFormatId = "SSA005";
     const string redundantStringSyntaxId = "SSA007";
     const string missingReturnAnnotationId = "SSA009";
+    const string taggedOnlyByNameId = "SSA010";
 
     public override ImmutableArray<string> FixableDiagnosticIds =>
     [
@@ -17,7 +18,8 @@ public class AddStringSyntaxCodeFixProvider : CodeFixProvider
         droppedFormatId,
         equalityMissingFormatId,
         redundantStringSyntaxId,
-        missingReturnAnnotationId
+        missingReturnAnnotationId,
+        taggedOnlyByNameId
     ];
 
     public override FixAllProvider GetFixAllProvider() =>
@@ -89,6 +91,10 @@ public class AddStringSyntaxCodeFixProvider : CodeFixProvider
                 })
                 .ToArray();
 
+            // SSA010 is about what other tools read, and they read [StringSyntax] but
+            // not a shortcut, so its fix never writes one.
+            var allowShortcut = diagnostic.Id != taggedOnlyByNameId;
+
             // For a union source (multiple values), offer one fix per option — and, when
             // the host can carry UnionSyntax (property/field/parameter), an additional
             // "matching union" fix that emits all options. Method/return and local
@@ -111,7 +117,7 @@ public class AddStringSyntaxCodeFixProvider : CodeFixProvider
 
             foreach (var singleValue in values)
             {
-                var useShortcut = CanUseShortcut(compilation, host, singleValue);
+                var useShortcut = allowShortcut && CanUseShortcut(compilation, host, singleValue);
                 var (title, equivalenceKey) = BuildFixMetadata(host, singleValue, generatedUsings, useShortcut);
                 context.RegisterCodeFix(
                     CodeAction.Create(
@@ -120,7 +126,8 @@ public class AddStringSyntaxCodeFixProvider : CodeFixProvider
                             context.Document.Project.Solution,
                             declarationLocation,
                             [singleValue],
-                            cancel),
+                            cancel,
+                            allowShortcut),
                         equivalenceKey: equivalenceKey),
                     diagnostic);
             }
@@ -131,7 +138,8 @@ public class AddStringSyntaxCodeFixProvider : CodeFixProvider
         Solution solution,
         Location location,
         string[] values,
-        Cancel cancel)
+        Cancel cancel,
+        bool allowShortcut = true)
     {
         var document = solution.GetDocument(location.SourceTree);
         if (document is null)
@@ -175,7 +183,7 @@ public class AddStringSyntaxCodeFixProvider : CodeFixProvider
                 attributeName,
                 generatedUsings);
         }
-        else if (CanUseShortcut(compilation, targetNode, values[0]))
+        else if (allowShortcut && CanUseShortcut(compilation, targetNode, values[0]))
         {
             // Shortcut attributes (`[Html]`, `[Regex]`, ...) are source-generated
             // into the consumer's compilation when they opt in with

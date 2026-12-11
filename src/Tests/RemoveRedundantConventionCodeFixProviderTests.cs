@@ -5,7 +5,7 @@ public class RemoveRedundantConventionCodeFixProviderTests
     {
         var source =
             """
-            public class Holder
+            class Holder
             {
                 [StringSyntax(StringSyntaxAttribute.Uri)]
                 public string Url { get; set; }
@@ -23,7 +23,7 @@ public class RemoveRedundantConventionCodeFixProviderTests
     {
         var source =
             """
-            public class Holder
+            class Holder
             {
                 public void Use([StringSyntax("Html")] string pageHtml) { }
             }
@@ -40,7 +40,7 @@ public class RemoveRedundantConventionCodeFixProviderTests
     {
         var source =
             """
-            public class Holder
+            class Holder
             {
                 public void Use()
                 {
@@ -67,7 +67,7 @@ public class RemoveRedundantConventionCodeFixProviderTests
         // directive in place.
         var source =
             """
-            public class Holder
+            class Holder
             {
                 public void Use()
                 {
@@ -93,7 +93,7 @@ public class RemoveRedundantConventionCodeFixProviderTests
         // is where the member's doc comment lives.
         var source =
             """
-            public class Holder
+            class Holder
             {
                 /// <summary>The endpoint.</summary>
                 [StringSyntax(StringSyntaxAttribute.Uri)]
@@ -113,7 +113,7 @@ public class RemoveRedundantConventionCodeFixProviderTests
         // `#region` leaves an unmatched `#endregion`, which is CS1028 on the next parse.
         var source =
             """
-            public class Holder
+            class Holder
             {
                 #region Endpoints
                 [StringSyntax(StringSyntaxAttribute.Uri)]
@@ -132,7 +132,7 @@ public class RemoveRedundantConventionCodeFixProviderTests
     {
         var source =
             """
-            public class Holder
+            class Holder
             {
                 public void Use(
                     [StringSyntax("Html")] string pageHtml,

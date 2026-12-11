@@ -1256,6 +1256,34 @@ public class AddStringSyntaxCodeFixProviderTests
             """);
     }
 
+    [Test]
+    public async Task SSA010_AddsStringSyntax_EvenWithShortcuts()
+    {
+        // Other assemblies' tools read [StringSyntax] and not a shortcut, which is what
+        // SSA010 is about, so its fix writes the long form.
+        var source =
+            """
+            public class Holder
+            {
+                public void Load(string json) { }
+            }
+            """;
+
+        var fixedSource = await CodeFixVerify.Apply(
+            source,
+            new()
+            {
+                DiagnosticId = "SSA010",
+                EmitShortcutAttributes = true,
+                ConfigOptions = new()
+                {
+                    ["stringsyntax.name_conventions"] = "enabled"
+                }
+            });
+
+        await Contains(fixedSource, "public void Load([Syntax(Syntax.Json)] string json) { }");
+    }
+
     static Task<string> ApplyFix(string source, string? diagnosticId = null) =>
         CodeFixVerify.Apply(source, new() { DiagnosticId = diagnosticId });
 
