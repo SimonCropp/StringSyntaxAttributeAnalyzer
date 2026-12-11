@@ -1678,6 +1678,153 @@ public class MismatchAnalyzerTests
     }
 
     [Test]
+    public async Task AnyShortcut_TaggedSourceToAnyParameter_NoSSA003()
+    {
+        var source =
+            """
+            public class Target
+            {
+                public void Consume([Any] string value) { }
+            }
+
+            public class Holder
+            {
+                [Regex]
+                public string Pattern { get; set; } = "";
+
+                public void Use(Target target) => target.Consume(Pattern);
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, emitShortcutAttributes: true);
+
+        await Assert.That(diagnostics.Length).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task AnyShortcut_BareSourceToAnyParameter_NoSSA002()
+    {
+        // `[Any]` is the wildcard, not a tag with the value "*", so an untagged value
+        // flowing into it asks for nothing.
+        var source =
+            """
+            public class Target
+            {
+                public void Consume([Any] string value) { }
+            }
+
+            public class Holder
+            {
+                public string Raw { get; set; } = "";
+
+                public void Use(Target target) => target.Consume(Raw);
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, emitShortcutAttributes: true);
+
+        await Assert.That(diagnostics.Length).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task AnyShortcut_AnySourceToTaggedTarget_NoDiagnostic()
+    {
+        var source =
+            """
+            public class Target
+            {
+                public void Consume([Regex] string value) { }
+            }
+
+            public class Holder
+            {
+                [Any]
+                public string Anything { get; set; } = "";
+
+                public void Use(Target target) => target.Consume(Anything);
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, emitShortcutAttributes: true);
+
+        await Assert.That(diagnostics.Length).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task ShortcutAttribute_OptedIn_StringSyntaxWildcard_ReportsSSA007ForAny()
+    {
+        var source =
+            """
+            public class Holder
+            {
+                [StringSyntax(Syntax.Any)]
+                public string Anything { get; set; } = "";
+
+                public void Use([StringSyntax("*")] string value) { }
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, emitShortcutAttributes: true);
+
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA007", "SSA007"]);
+        await Assert.That(diagnostics.Select(_ => _.Properties["StringSyntaxValue"]!)).IsEquivalentTo(["Any", "Any"]);
+        await Assert.That(diagnostics[0].GetMessage().Contains("[Any]")).IsTrue();
+    }
+
+    [Test]
+    public async Task ShortcutAttribute_OptedIn_ReturnSyntaxWildcard_ReportsSSA007ForAny()
+    {
+        var source =
+            """
+            using StringSyntaxAttributeAnalyzer;
+
+            public class Holder
+            {
+                [ReturnSyntax(Syntax.Any)]
+                public string Build() => "";
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, emitShortcutAttributes: true);
+
+        await Assert.That(diagnostics.Length).IsEqualTo(1);
+        await Assert.That(diagnostics[0].Id).IsEqualTo("SSA007");
+        await Assert.That(diagnostics[0].Properties["StringSyntaxValue"]).IsEqualTo("Any");
+    }
+
+    [Test]
+    public async Task UserDefinedAnyAttribute_OutsideCanonicalNamespace_IsNotTheWildcard()
+    {
+        // A hand-rolled `[Html]` counts as the shortcut, but the wildcard silences every
+        // rule on its member and `Any` is a common attribute name, so only the generated
+        // `[Any]` is read as it. Here the property is untagged, so SSA002 reports it.
+        var source =
+            """
+            namespace MyApp;
+
+            [System.AttributeUsage(System.AttributeTargets.Property)]
+            public sealed class AnyAttribute : System.Attribute;
+
+            public class Target
+            {
+                public void Consume([StringSyntax(StringSyntaxAttribute.Regex)] string value) { }
+            }
+
+            public class Holder
+            {
+                [Any]
+                public string Value { get; set; } = "";
+
+                public void Use(Target target) => target.Consume(Value);
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source);
+
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA002"]);
+    }
+
+    [Test]
     public async Task ShortcutAttribute_OptedIn_StringSyntaxWithLowercaseValue_ReportsSSA007()
     {
         var source =

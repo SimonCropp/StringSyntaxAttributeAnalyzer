@@ -215,6 +215,9 @@ public class SyntaxConstantsGeneratorTests
         await Assert.That(text.Contains("sealed class HtmlAttribute")).IsTrue();
         await Assert.That(text.Contains("sealed class JsonAttribute")).IsTrue();
         await Assert.That(text.Contains("sealed class RegexAttribute")).IsTrue();
+        // The wildcard's shortcut, documented as the value it stands for.
+        await Assert.That(text.Contains("sealed class AnyAttribute")).IsTrue();
+        await Assert.That(text.Contains("[StringSyntax(\"*\")]")).IsTrue();
     }
 
     [Test]
@@ -277,7 +280,7 @@ public class SyntaxConstantsGeneratorTests
         var shortcuts = runResult.GeneratedTrees.Single(_ => _.FilePath.EndsWith("Syntax.Shortcuts.g.cs")).ToString();
         // UnionSyntaxAttribute, ReturnSyntaxAttribute and Syntax, then one per shortcut.
         await Assert.That(Regex.Matches(types, Regex.Escape("[global::Microsoft.CodeAnalysis.Embedded]")).Count).IsEqualTo(3);
-        await Assert.That(Regex.Matches(shortcuts, Regex.Escape("[global::Microsoft.CodeAnalysis.Embedded]")).Count).IsEqualTo(19);
+        await Assert.That(Regex.Matches(shortcuts, Regex.Escape("[global::Microsoft.CodeAnalysis.Embedded]")).Count).IsEqualTo(20);
         await Assert.That(runResult.GeneratedTrees.Any(_ => _.FilePath.EndsWith("Syntax.Embedded.g.cs"))).IsTrue();
     }
 
