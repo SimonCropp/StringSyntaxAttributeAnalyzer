@@ -935,6 +935,55 @@ public class AddStringSyntaxCodeFixProviderTests
     }
 
     [Test]
+    public async Task SSA007_Wildcard_TitleUsesAny()
+    {
+        // `[Any]` is the one shortcut not named after its value, "*".
+        var source =
+            """
+            namespace StringSyntaxAttributeAnalyzer
+            {
+                [System.AttributeUsage(System.AttributeTargets.Field | System.AttributeTargets.Parameter | System.AttributeTargets.Property | System.AttributeTargets.ReturnValue, AllowMultiple = false)]
+                sealed class AnyAttribute : System.Attribute;
+            }
+
+            public class Holder
+            {
+                [StringSyntax("*")]
+                public string Anything { get; set; } = "";
+            }
+            """;
+
+        var actions = await GetCodeActions(source, "SSA007");
+
+        await Assert.That(actions.Length).IsEqualTo(1);
+        await Assert.That(actions[0].Title).IsEqualTo("Replace with [Any]");
+    }
+
+    [Test]
+    public async Task SSA007_WildcardReturnSyntax_TitleUsesReturnAny()
+    {
+        var source =
+            """
+            namespace StringSyntaxAttributeAnalyzer
+            {
+                [System.AttributeUsage(System.AttributeTargets.Field | System.AttributeTargets.Parameter | System.AttributeTargets.Property | System.AttributeTargets.ReturnValue, AllowMultiple = false)]
+                sealed class AnyAttribute : System.Attribute;
+            }
+
+            public class Holder
+            {
+                [ReturnSyntax("*")]
+                public string Build() => "";
+            }
+            """;
+
+        var actions = await GetCodeActions(source, "SSA007");
+
+        await Assert.That(actions.Length).IsEqualTo(1);
+        await Assert.That(actions[0].Title).IsEqualTo("Replace with [return: Any]");
+    }
+
+    [Test]
     public async Task SSA002_LowercaseValue_NormalizesToCanonicalConstant()
     {
         // Target spelled lowercase `"html"` (matches via SyntaxValueMatcher's

@@ -26,12 +26,13 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             // Shortcut attributes present in this compilation (empty unless the consumer
             // opted in with `StringSyntaxAnalyzer_EmitShortcutAttributes=true`). Used by
             // SSA007 to offer `[Html]` in place of `[StringSyntax("Html")]`. Keyed by
-            // first-char-folded name so `"html"` also resolves to `Html`, matching the
-            // case folding used elsewhere (SyntaxValueMatcher, KnownSyntaxConstants).
+            // first-char-folded value so `"html"` also resolves to `Html`, matching the
+            // case folding used elsewhere (SyntaxValueMatcher, KnownSyntaxConstants),
+            // and so `"*"` resolves to `Any`.
             var availableShortcuts = SyntaxAttributeExtensions.ShortcutAttributeNames
                 .Where(_ => start.Compilation
                     .GetTypeByMetadataName($"{SyntaxAttributeExtensions.ShortcutAttributeNamespace}.{_}Attribute") is not null)
-                .ToImmutableDictionary(SyntaxAttributeExtensions.FoldShortcutKey, _ => _);
+                .ToImmutableDictionary(_ => SyntaxAttributeExtensions.ShortcutValue(_).FoldShortcutKey(), _ => _);
 
             var suppression = new NamespaceSuppression(start.Options);
             var conventions = new NameConventionsOption(start.Options);

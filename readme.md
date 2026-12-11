@@ -164,7 +164,7 @@ With the property set, the generator also writes `Microsoft.CodeAnalysis.Embedde
 
 ## Shortcut attributes (opt-in)
 
-For a more concise syntax, the package can emit one attribute per known constant — `[Html]` as a shortcut for `[StringSyntax(Syntax.Html)]`, `[Regex]` for `[StringSyntax(Syntax.Regex)]`, and so on for every entry on the `Syntax` class (`Json`, `Xml`, `Sql`, `Yaml`, `Csv`, `Markdown`, `Email`, `Uri`, `Text`, and the BCL format names such as `DateTimeFormat`, `NumericFormat`, `CompositeFormat`, etc.).
+For a more concise syntax, the package can emit one attribute per known constant — `[Html]` as a shortcut for `[StringSyntax(Syntax.Html)]`, `[Regex]` for `[StringSyntax(Syntax.Regex)]`, and so on for every entry on the `Syntax` class (`Json`, `Xml`, `Sql`, `Yaml`, `Csv`, `Markdown`, `Email`, `Uri`, `Text`, and the BCL format names such as `DateTimeFormat`, `NumericFormat`, `CompositeFormat`, etc.). `[Any]` is the shortcut for the `"*"` wildcard, `[StringSyntax(Syntax.Any)]`; see [below](#stringsyntax--accepts-any-syntax).
 
 This feature is **opt-in**:
 
@@ -239,6 +239,8 @@ public static void Verify([StringSyntax(Syntax.Any)] string target)
 {
 }
 ```
+
+With [shortcut attributes](#shortcut-attributes-opt-in) on, it can be written `[Any]`, or `[return: Any]` on a method. Only the generated `[Any]` counts as the wildcard: a hand-rolled `[Html]` in another namespace is read as `Html`, but an `AnyAttribute` from another library is not read as `"*"`, because the wildcard silences every rule on the member it marks.
 
 A `"*"` on **either** side of an assignment, argument, initializer, or `==`/`!=` comparison matches everything, so none of SSA001/SSA002/SSA003/SSA004/SSA005 fire for that slot — regardless of whether the other side is tagged, bare, or a union. Unlike a real syntax value, it never demands a tag on the opposite side (a plain unattributed string flowing into `[StringSyntax("*")]` is fine, not an SSA002). The wildcard is read from metadata too, so a library can ship `[StringSyntax("*")]` on its public surface and consumers get the suppression automatically.
 

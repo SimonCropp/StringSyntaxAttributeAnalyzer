@@ -23,10 +23,17 @@ public class DownstreamSample
     [return: Json]
     public static string Shortcut() => Build();
 
+    // [Any] is the wildcard, so a value of any syntax flows into it unreported. Read as
+    // a plain "Any" tag, both calls below would be mismatches (SSA001).
+    static void Log([Any] string value) =>
+        Console.WriteLine(value);
+
     public void Consume()
     {
         var upstream = new UpstreamHolder();
         Pattern = upstream.Pattern;
         Pattern = new PolyfillHolder().Pattern;
+        Log(Body);
+        Log(Pattern);
     }
 }

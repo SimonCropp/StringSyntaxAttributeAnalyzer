@@ -282,7 +282,8 @@ public class SyntaxConstantsGenerator :
         "Markdown",
         "Yaml",
         "Csv",
-        "Sql"
+        "Sql",
+        "Any"
     ];
 
     static string BuildShortcutAttributesBody(bool embed)
@@ -290,10 +291,11 @@ public class SyntaxConstantsGenerator :
         var builder = new StringBuilder();
         foreach (var name in shortcutNames)
         {
+            var value = SyntaxAttributeExtensions.ShortcutValue(name);
             builder.Append(
                 $$"""
                   /// <summary>
-                  /// Shortcut for <c>[StringSyntax("{{name}}")]</c>. Only recognized by
+                  /// Shortcut for <c>[StringSyntax("{{value}}")]</c>. Only recognized by
                   /// StringSyntaxAttributeAnalyzer — other analyzers (BCL, Roslyn) that look
                   /// for <see cref="StringSyntaxAttribute"/> will not see this attribute.
                   /// </summary>

@@ -48,6 +48,7 @@ static class SyntaxAttributeExtensions
     // Names of shortcut-per-constant attributes emitted by SyntaxConstantsGenerator when
     // `StringSyntaxAnalyzer_EmitShortcutAttributes=true`. E.g. `[Html]` is recognized as
     // `[StringSyntax("Html")]`. Kept in sync with the generator's `shortcutNames` list.
+    // Each is named after its value, except `Any` (see ShortcutValue).
     public static readonly ImmutableHashSet<string> ShortcutAttributeNames =
     [
         "CompositeFormat",
@@ -68,8 +69,21 @@ static class SyntaxAttributeExtensions
         "Markdown",
         "Yaml",
         "Csv",
-        "Sql"
+        "Sql",
+        "Any"
     ];
+
+    // The syntax value a shortcut stands for. `[Any]` is the one not named after its
+    // value: it is the `"*"` wildcard, `[StringSyntax(Syntax.Any)]`.
+    public static string ShortcutValue(string name)
+    {
+        if (name == "Any")
+        {
+            return SyntaxValueMatcher.AnySentinel;
+        }
+
+        return name;
+    }
 
     public static bool IsNamed(this AttributeData attribute, string typeName)
     {
@@ -126,7 +140,15 @@ static class SyntaxAttributeExtensions
             return false;
         }
 
-        value = baseName;
+        // The wildcard silences every rule on the member it marks, and `Any` is a
+        // common name for an attribute, so only the generated `[Any]` counts as it.
+        if (baseName == "Any" &&
+            !type.IsInShortcutNamespace())
+        {
+            return false;
+        }
+
+        value = ShortcutValue(baseName);
         return true;
     }
 
