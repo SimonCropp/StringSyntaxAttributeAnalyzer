@@ -4,5 +4,7 @@
     <CompilerVisibleProperty Include="StringSyntaxAnalyzer_EmitGlobalUsings" />
     <CompilerVisibleProperty Include="StringSyntaxAnalyzer_EmitShortcutAttributes" />
     <CompilerVisibleProperty Include="StringSyntaxAnalyzer_UseEmbeddedAttribute" />
+    <CompilerVisibleProperty Include="StringSyntaxAnalyzer_PublicApi" />
+    <CompilerVisibleProperty Include="IsTestProject" />
   </ItemGroup>
 </Project>

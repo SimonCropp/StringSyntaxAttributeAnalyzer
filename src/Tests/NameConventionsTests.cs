@@ -602,7 +602,140 @@ public class NameConventionsTests
         await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA001"]);
     }
 
-    static Task<ImmutableArray<Diagnostic>> GetDiagnostics(string source, bool conventions)
+    // Exe, test project and opted-out library: nothing compiles against any of them, so
+    // `public` names no outside caller. Every member is treated as internal: SSA008
+    // reports the redundant annotations and SSA010 asks for none.
+    const string publicApiSource =
+        """
+        public class Holder
+        {
+            [StringSyntax("Html")]
+            public string PageHtml { get; set; } = "";
+
+            public void Use([StringSyntax("Uri")] string url) { }
+
+            public string BodyXml { get; set; } = "";
+
+            public void Load(string json) { }
+        }
+        """;
+
+    [Test]
+    public async Task Exe_PublicMembers_TreatedAsInternal()
+    {
+        var diagnostics = await GetDiagnostics(publicApiSource, conventions: true, OutputKind.ConsoleApplication);
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA008", "SSA008"]);
+    }
+
+    [Test]
+    public async Task WindowsExe_PublicMembers_TreatedAsInternal()
+    {
+        var diagnostics = await GetDiagnostics(publicApiSource, conventions: true, OutputKind.WindowsApplication);
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA008", "SSA008"]);
+    }
+
+    [Test]
+    public async Task TestProject_PublicMembers_TreatedAsInternal()
+    {
+        // A test project that builds as a library, as VSTest ones do. Test methods are
+        // public for the runner, and their parameters are often named `json` or `url`.
+        var diagnostics = await GetDiagnostics(
+            publicApiSource,
+            conventions: true,
+            buildProperties: new()
+            {
+                ["build_property.IsTestProject"] = "true"
+            });
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA008", "SSA008"]);
+    }
+
+    [Test]
+    public async Task PublicApiFalse_PublicMembers_TreatedAsInternal()
+    {
+        // An MSBuild task, an analyzer or a plugin: a host loads it, nothing compiles
+        // against it.
+        var diagnostics = await GetDiagnostics(
+            publicApiSource,
+            conventions: true,
+            buildProperties: new()
+            {
+                ["build_property.StringSyntaxAnalyzer_PublicApi"] = "false"
+            });
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA008", "SSA008"]);
+    }
+
+    [Test]
+    public async Task PublicApiTrue_Exe_KeepsPublicMembers()
+    {
+        // A host exe its plugins compile against opts back in.
+        var diagnostics = await GetDiagnostics(
+            publicApiSource,
+            conventions: true,
+            OutputKind.ConsoleApplication,
+            new()
+            {
+                ["build_property.StringSyntaxAnalyzer_PublicApi"] = "True"
+            });
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA010", "SSA010"]);
+    }
+
+    [Test]
+    public async Task PublicApiTrue_TestProject_KeepsPublicMembers()
+    {
+        var diagnostics = await GetDiagnostics(
+            publicApiSource,
+            conventions: true,
+            buildProperties: new()
+            {
+                ["build_property.IsTestProject"] = "true",
+                ["build_property.StringSyntaxAnalyzer_PublicApi"] = "true"
+            });
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA010", "SSA010"]);
+    }
+
+    [Test]
+    public async Task UnsetBuildProperties_Library_KeepsPublicMembers()
+    {
+        // MSBuild passes a property the project never set as an empty value.
+        var diagnostics = await GetDiagnostics(
+            publicApiSource,
+            conventions: true,
+            buildProperties: new()
+            {
+                ["build_property.IsTestProject"] = "",
+                ["build_property.StringSyntaxAnalyzer_PublicApi"] = ""
+            });
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA010", "SSA010"]);
+    }
+
+    [Test]
+    public async Task UnsetPublicApi_Exe_TreatedAsInternal()
+    {
+        var diagnostics = await GetDiagnostics(
+            publicApiSource,
+            conventions: true,
+            OutputKind.ConsoleApplication,
+            new()
+            {
+                ["build_property.IsTestProject"] = "false",
+                ["build_property.StringSyntaxAnalyzer_PublicApi"] = ""
+            });
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA008", "SSA008"]);
+    }
+
+    [Test]
+    public async Task Exe_WithoutConventions_NoDiagnostics()
+    {
+        // Treating members as internal changes nothing until a name tags something.
+        var diagnostics = await GetDiagnostics(publicApiSource, conventions: false, OutputKind.ConsoleApplication);
+        await Assert.That(diagnostics.Length).IsEqualTo(0);
+    }
+
+    static Task<ImmutableArray<Diagnostic>> GetDiagnostics(
+        string source,
+        bool conventions,
+        OutputKind outputKind = OutputKind.DynamicallyLinkedLibrary,
+        Dictionary<string, string>? buildProperties = null)
     {
         var syntaxTree = CSharpSyntaxTree.ParseText(source);
 
@@ -610,7 +743,7 @@ public class NameConventionsTests
             "Tests",
             [syntaxTree],
             TrustedPlatformReferences.All,
-            new(OutputKind.DynamicallyLinkedLibrary));
+            new(outputKind));
 
         CSharpGeneratorDriver
             .Create(new SyntaxConstantsGenerator())
@@ -620,6 +753,14 @@ public class NameConventionsTests
         if (conventions)
         {
             dict["stringsyntax.name_conventions"] = "enabled";
+        }
+
+        if (buildProperties is not null)
+        {
+            foreach (var (key, value) in buildProperties)
+            {
+                dict[key] = value;
+            }
         }
 
         var options = new AnalyzerOptions(

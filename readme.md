@@ -622,10 +622,20 @@ Format-style constants (`DateTimeFormat`, `NumericFormat`, ...) and the generic 
 - A name match promotes the symbol to Present at every analysis site — SSA001/SSA002/SSA003/SSA004/SSA005 reason about it as if it carried the matching attribute.
 - The convention overrides `KnownUnannotatedAssemblies` suppression: a third-party API's `string url` parameter is treated as `Uri` even though the assembly carries no `[StringSyntax]` annotations. (Names that don't match a convention still fall back to the default suppression.)
 - **SSA008** fires when an existing `[StringSyntax]`, shortcut (`[Html]`), single-value `[ReturnSyntax]`, or `//language=` comment carries the same value the name already implies, on a declaration no other assembly can see. The codefix removes the redundant annotation.
-- **SSA010** fires on a property, field or parameter that other assemblies can see (`public`, `protected` or `protected internal`, in types that are too) and that only its name tags. Only this analyzer reads names: an IDE highlighting a literal at a call site, and every other analyzer, read `[StringSyntax]`. So on such a member the attribute is required rather than redundant, and the codefix adds it in its long form, never as a shortcut.
+- **SSA010** fires on a property, field or parameter that other assemblies can see (`public`, `protected` or `protected internal`, in types that are too, in an assembly other projects compile against) and that only its name tags. Only this analyzer reads names: an IDE highlighting a literal at a call site, and every other analyzer, read `[StringSyntax]`. So on such a member the attribute is required rather than redundant, and the codefix adds it in its long form, never as a shortcut.
 - Conventions apply only to declarations that hold text: `string`, and `Span`, `ReadOnlySpan`, `Memory` or `ReadOnlyMemory` of `char` or `byte`. An enum member named `Sql` or a `bool isJson` gets no syntax. Arrays are left out, because a tag on a collection is read as a tag on its elements.
 - Methods and return values are excluded — a method named `GetUrl` does not propagate the convention through its return value, and `[ReturnSyntax]` annotations are never flagged as redundant by name.
 - `[UnionSyntax(...)]` is excluded — multi-value annotations cannot be replaced by a single-name convention.
+
+**Assemblies nothing compiles against**: SSA008 and SSA010 split members by who can call them, and accessibility only answers that in a library other projects reference. An exe, a test project (`IsTestProject` is `true`) or an MSBuild task has public members that no other code compiles against, so there every member counts as internal: SSA008 reports redundant annotations on public members too, and SSA010 stays quiet. Exes and test projects are detected. For any other library that a host loads rather than compiles against, such as an MSBuild task, an analyzer or a plugin, set:
+
+```xml
+<PropertyGroup>
+  <StringSyntaxAnalyzer_PublicApi>false</StringSyntaxAnalyzer_PublicApi>
+</PropertyGroup>
+```
+
+Set it to `true` on an exe that other code does compile against, such as a plugin host. See [SSA010](docs/SSA010.md#what-counts-as-visible-to-other-assemblies).
 
 
 ## Usage
