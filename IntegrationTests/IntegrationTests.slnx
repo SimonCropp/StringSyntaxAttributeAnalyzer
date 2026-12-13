@@ -9,6 +9,7 @@
   <Project Path="LegacyLangVersionConsumer/LegacyLangVersionConsumer.csproj" />
   <Project Path="NameConventionsConsumer/NameConventionsConsumer.csproj" />
   <Project Path="NoGlobalUsingsConsumer/NoGlobalUsingsConsumer.csproj" />
+  <Project Path="NoPublicApiConsumer/NoPublicApiConsumer.csproj" />
   <Project Path="SourceOnlyAttributeConsumer/SourceOnlyAttributeConsumer.csproj" />
   <Project Path="UpstreamLib/UpstreamLib.csproj" />
   <Project Path="UpstreamPolyfillLib/UpstreamPolyfillLib.csproj" />

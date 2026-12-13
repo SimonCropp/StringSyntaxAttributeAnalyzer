@@ -36,6 +36,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
 
             var suppression = new NamespaceSuppression(start.Options);
             var conventions = new NameConventionsOption(start.Options);
+            var publicApi = new PublicApiOption(start.Compilation, start.Options);
             var linqFlow = new LinqFlow();
 
             start.RegisterOperationAction(
@@ -68,7 +69,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             if (availableShortcuts.Count > 0)
             {
                 start.RegisterSymbolAction(
-                    _ => AnalyzeSymbolForRedundantStringSyntax(_, availableShortcuts, conventions),
+                    _ => AnalyzeSymbolForRedundantStringSyntax(_, availableShortcuts, conventions, publicApi),
                     SymbolKind.Parameter,
                     SymbolKind.Property,
                     SymbolKind.Field,
@@ -84,7 +85,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             // member/local *names* (a method name like `GetUrl` doesn't carry the
             // url through the return value).
             start.RegisterSymbolAction(
-                _ => AnalyzeSymbolForRedundantByConvention(_, conventions),
+                _ => AnalyzeSymbolForRedundantByConvention(_, conventions, publicApi),
                 SymbolKind.Parameter,
                 SymbolKind.Property,
                 SymbolKind.Field);
@@ -98,8 +99,9 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
 
             // SSA010: the other side of SSA008's line. A member another assembly can
             // see, tagged by its name alone, is tagged for this analyzer only.
+            // PublicApiOption draws the line for both rules.
             start.RegisterSymbolAction(
-                _ => AnalyzeSymbolForTaggedOnlyByName(_, conventions),
+                _ => AnalyzeSymbolForTaggedOnlyByName(_, conventions, publicApi),
                 SymbolKind.Parameter,
                 SymbolKind.Property,
                 SymbolKind.Field);
@@ -120,12 +122,13 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
     static void AnalyzeSymbolForRedundantStringSyntax(
         SymbolAnalysisContext context,
         ImmutableDictionary<string, string> availableShortcuts,
-        NameConventionsOption conventions)
+        NameConventionsOption conventions,
+        PublicApiOption publicApi)
     {
         // An annotation SSA008 reports is left to it. SSA008's fix deletes it, so
         // offering to rewrite it as a shortcut too would ask for two fixes to one
         // attribute.
-        TryGetConventionValue(context.Symbol, conventions, context.CancellationToken, out var conventionValue);
+        TryGetConventionValue(context.Symbol, conventions, publicApi, context.CancellationToken, out var conventionValue);
         foreach (var attribute in context.Symbol.GetAttributes())
         {
             if (conventionValue is not null &&
@@ -203,9 +206,10 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
 
     static void AnalyzeSymbolForRedundantByConvention(
         SymbolAnalysisContext context,
-        NameConventionsOption conventions)
+        NameConventionsOption conventions,
+        PublicApiOption publicApi)
     {
-        if (!TryGetConventionValue(context.Symbol, conventions, context.CancellationToken, out var conventionValue))
+        if (!TryGetConventionValue(context.Symbol, conventions, publicApi, context.CancellationToken, out var conventionValue))
         {
             return;
         }
@@ -231,16 +235,19 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
     // On a member another assembly can see, the annotation is not redundant. This
     // analyzer reads the name, but an IDE highlighting a literal at a call site, and
     // every other analyzer, read only [StringSyntax], so there the annotation is what
-    // callers get. SSA010 asks for it on such a member instead.
+    // callers get. SSA010 asks for it on such a member instead. In an assembly nothing
+    // compiles against (an exe, a test project, an MSBuild task) no member is visible
+    // in that sense, whatever its accessibility: see PublicApiOption.
     static bool TryGetConventionValue(
         ISymbol symbol,
         NameConventionsOption conventions,
+        PublicApiOption publicApi,
         Cancel cancel,
         [NotNullWhen(true)] out string? conventionValue)
     {
         conventionValue = null;
         if (symbol is IMethodSymbol ||
-            symbol.IsVisibleOutsideAssembly() ||
+            publicApi.Exposes(symbol) ||
             !NameConventions.TryMatch(symbol, out var value))
         {
             return false;
@@ -323,14 +330,16 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
 
     // SSA010. A property, field or parameter another assembly can see, whose syntax
     // comes from its name alone, under name conventions. Callers' tools read only
-    // [StringSyntax], so the fix writes it.
+    // [StringSyntax], so the fix writes it. Never in an assembly nothing compiles
+    // against, which has no such callers.
     static void AnalyzeSymbolForTaggedOnlyByName(
         SymbolAnalysisContext context,
-        NameConventionsOption conventions)
+        NameConventionsOption conventions,
+        PublicApiOption publicApi)
     {
         var symbol = context.Symbol;
         if (symbol.IsImplicitlyDeclared ||
-            !symbol.IsVisibleOutsideAssembly() ||
+            !publicApi.Exposes(symbol) ||
             !NameConventions.TryMatch(symbol, out var value))
         {
             return;

@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <!--
+      Stands in for an MSBuild task or a plugin: a library nothing compiles against.
+      `StringSyntaxAnalyzer_PublicApi=false` has to reach the analyzer through the
+      package's CompilerVisibleProperty, or every public member below that only its
+      name tags fires SSA010, which is an error here.
+    -->
+    <StringSyntaxAnalyzer_PublicApi>false</StringSyntaxAnalyzer_PublicApi>
+    <WarningsAsErrors>SSA001;SSA002;SSA003;SSA010</WarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="StringSyntaxAttributeAnalyzer" />
+    <GlobalAnalyzerConfigFiles Include="..\NameConventionsConsumer\NameConventions.globalconfig" />
+  </ItemGroup>
+</Project>
