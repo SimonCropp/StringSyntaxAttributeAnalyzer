@@ -514,10 +514,7 @@ public class NameConventionsTests
     {
         // The parameter declares the property too, and an attribute on it covers both, so
         // the property is not reported a second time.
-        var source =
-            """
-            public record Page(string Html);
-            """;
+        var source = "public record Page(string Html);";
 
         var diagnostics = await GetDiagnostics(source, conventions: true);
         await Assert.That(diagnostics.Length).IsEqualTo(1);
