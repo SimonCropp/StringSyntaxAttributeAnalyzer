@@ -4495,6 +4495,66 @@ public class MismatchAnalyzerTests
         await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA001"]);
     }
 
+    [Test]
+    public async Task ReassignedLocal_DoesNotUntagAnotherLocalInTheSameBlock()
+    {
+        // A block's assignments are indexed once and answer for every local declared in
+        // it, so the answer for one local must not carry over to its neighbour.
+        var source =
+            $$"""
+            {{reassignHolders}}
+
+            public class Consumer
+            {
+                public void Run(Tags tags)
+                {
+                    var kept = tags.Json;
+                    var changed = tags.Json;
+                    changed = tags.Xml;
+                    Tags.TakeXml(kept);
+                    Tags.TakeXml(changed);
+                }
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source);
+
+        // SSA001: `kept` still carries Json. SSA002 and SSA003: `changed` lost its
+        // inferred tag, as in ReassignedLocal_DoesNotInheritItsInitializerTag.
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA001", "SSA002", "SSA003"]);
+    }
+
+    [Test]
+    public async Task AssignmentToAShadowingLocal_DoesNotUntagTheOuterLocal()
+    {
+        // The index groups assignments by name, and a lambda's local may shadow the
+        // outer one. Only the symbol says which local an assignment rebinds.
+        var source =
+            $$"""
+            {{reassignHolders}}
+
+            public class Consumer
+            {
+                public void Run(Tags tags)
+                {
+                    var current = tags.Json;
+                    System.Action reset = () =>
+                    {
+                        var current = tags.Xml;
+                        current = tags.Json;
+                    };
+                    Tags.TakeXml(current);
+                }
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source);
+
+        // SSA001: the outer `current` still carries Json. SSA003 is the inner assignment,
+        // Json flowing into the lambda's untagged `current`.
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA001", "SSA003"]);
+    }
+
     // `//language=` was read from any ancestor local declaration, scanning every comment
     // inside it including nested lambda bodies, and matching `language=` anywhere in the
     // text. Three separate ways for a comment to attach to a declaration it has nothing
