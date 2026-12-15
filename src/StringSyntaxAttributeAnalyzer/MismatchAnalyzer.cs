@@ -114,8 +114,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             // functions get bucketed separately by ResolveContainingMethod
             // since Roslyn doesn't fire a separate block callback for them;
             // property getters fire as their own block with MethodKind.PropertyGet.
-            start.RegisterOperationBlockAction(
-                _ => AnalyzeBlockForMissingReturnAnnotation(_, linqFlow));
+            start.RegisterOperationBlockAction(_ => AnalyzeBlockForMissingReturnAnnotation(_, linqFlow));
         });
     }
 
@@ -167,6 +166,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             {
                 return;
             }
+
             value = s;
         }
         else if (attribute.IsNamed(SyntaxAttributeExtensions.ReturnSyntaxAttributeName))
@@ -178,6 +178,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             {
                 return;
             }
+
             value = options[0];
         }
         else
@@ -294,7 +295,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var declaration = (LocalDeclarationStatementSyntax)context.Node;
+        var declaration = (LocalDeclarationStatementSyntax) context.Node;
 
         // Multi-declarator locals share trivia and a single comment maps to all of
         // them — too risky to remove. Skip; SSA008 won't fire for those.
@@ -417,6 +418,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                 value = s;
                 return true;
             }
+
             return false;
         }
 
@@ -429,6 +431,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                 value = options[0];
                 return true;
             }
+
             return false;
         }
 
@@ -447,7 +450,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         NameConventionsOption conventions,
         LinqFlow linqFlow)
     {
-        var argument = (IArgumentOperation)context.Operation;
+        var argument = (IArgumentOperation) context.Operation;
         var parameter = argument.Parameter;
         if (parameter is null)
         {
@@ -475,7 +478,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         NameConventionsOption conventions,
         LinqFlow linqFlow)
     {
-        var assignment = (ISimpleAssignmentOperation)context.Operation;
+        var assignment = (ISimpleAssignmentOperation) context.Operation;
         var targetSymbol = GetSymbol(assignment.Target);
         if (targetSymbol is null)
         {
@@ -485,7 +488,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             // the normal mismatch / missing-source checks.
             if (assignment.Target is IPropertyReferenceOperation
                 {
-                    Property: { ContainingType.IsAnonymousType: true } anonProperty
+                    Property: {ContainingType.IsAnonymousType: true} anonProperty
                 } &&
                 LanguageCommentReader.TryReadFromNode(assignment.Syntax, out var anonValue))
             {
@@ -536,7 +539,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         NameConventionsOption conventions,
         LinqFlow linqFlow)
     {
-        var declarator = (IVariableDeclaratorOperation)context.Operation;
+        var declarator = (IVariableDeclaratorOperation) context.Operation;
         if (declarator.Initializer?.Value is not { } initializer ||
             !LanguageCommentReader.TryRead(declarator.Symbol, out _))
         {
@@ -563,7 +566,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         NameConventionsOption conventions,
         LinqFlow linqFlow)
     {
-        var init = (IPropertyInitializerOperation)context.Operation;
+        var init = (IPropertyInitializerOperation) context.Operation;
         var conventionsEnabled = conventions.IsEnabled(context.Operation.Syntax.SyntaxTree);
         var (sourceSymbol, sourceInfo) = GetSourceInfo(init.Value, linqFlow, conventionsEnabled);
         var patterns = suppression.GetPatterns(context.Operation.Syntax.SyntaxTree);
@@ -597,7 +600,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         NameConventionsOption conventions,
         LinqFlow linqFlow)
     {
-        var init = (IFieldInitializerOperation)context.Operation;
+        var init = (IFieldInitializerOperation) context.Operation;
         var conventionsEnabled = conventions.IsEnabled(context.Operation.Syntax.SyntaxTree);
         var (sourceSymbol, sourceInfo) = GetSourceInfo(init.Value, linqFlow, conventionsEnabled);
         var patterns = suppression.GetPatterns(context.Operation.Syntax.SyntaxTree);
@@ -703,7 +706,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         {
             foreach (var op in rootOp.DescendantsAndSelf())
             {
-                if (op is not IReturnOperation { ReturnedValue: { } returnedValue } returnOp)
+                if (op is not IReturnOperation {ReturnedValue: { } returnedValue} returnOp)
                 {
                     continue;
                 }
@@ -757,10 +760,11 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             if (method.MethodKind == MethodKind.PropertyGet)
             {
                 if (method.AssociatedSymbol is
-                    not IPropertySymbol { IsIndexer: false } property)
+                    not IPropertySymbol {IsIndexer: false} property)
                 {
                     continue;
                 }
+
                 attributeHolder = property;
                 returnType = property.Type;
             }
@@ -817,6 +821,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                     break;
                 }
             }
+
             if (!allAgree)
             {
                 continue;
@@ -891,7 +896,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         NameConventionsOption conventions,
         LinqFlow linqFlow)
     {
-        var binary = (IBinaryOperation)context.Operation;
+        var binary = (IBinaryOperation) context.Operation;
         if (binary.OperatorKind is not (BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals))
         {
             return;
@@ -986,7 +991,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             // read of one carries no usable metadata. Return null so GetSyntax
             // maps it to Unknown and SSA002/003 don't fire on values read from
             // `.Select(_ => new { _.Tagged })` projections.
-            IPropertyReferenceOperation { Property.ContainingType.IsAnonymousType: true } => null,
+            IPropertyReferenceOperation {Property.ContainingType.IsAnonymousType: true} => null,
             IPropertyReferenceOperation prop => prop.Property,
             IFieldReferenceOperation field => field.Field.ResolveBackingField(),
             IParameterReferenceOperation param => param.Parameter.ResolveAccessorValue(),
@@ -1029,7 +1034,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                 if (comment.IndexOf('|') >= 0)
                 {
                     return SyntaxInfo.PresentUnion(
-                        [..comment.Split('|', StringSplitOptions.RemoveEmptyEntries)]);
+                        [.. comment.Split('|', StringSplitOptions.RemoveEmptyEntries)]);
                 }
 
                 return SyntaxInfo.Present(comment);
@@ -1081,7 +1086,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             // the containing type, otherwise `[ReturnSyntax(Syntax.Json)] delegate string
             // Producer();` is invisible at the call site and the codefix that writes it
             // never clears its own diagnostic.
-            if (method is { MethodKind: MethodKind.DelegateInvoke, ContainingType: { } delegateType })
+            if (method is {MethodKind: MethodKind.DelegateInvoke, ContainingType: { } delegateType})
             {
                 var delegateInfo = GetSyntaxFromAttributes(delegateType.GetAttributes());
                 if (delegateInfo.State is SyntaxState.Present or SyntaxState.Any)
@@ -1103,6 +1108,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             {
                 return paramInfo;
             }
+
             info = paramInfo;
         }
 
@@ -1144,6 +1150,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                 {
                     return SyntaxInfo.Present(s);
                 }
+
                 return new(SyntaxState.Present, []);
             }
 
@@ -1160,6 +1167,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                 {
                     return SyntaxInfo.Present(values[0]);
                 }
+
                 return SyntaxInfo.PresentUnion(values);
             }
 
@@ -1299,6 +1307,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                 return true;
             }
         }
+
         return false;
     }
 
@@ -1364,7 +1373,11 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             new(SymbolEqualityComparer.Default);
     }
 
-    enum KvpPosition { Key, Value }
+    enum KvpPosition
+    {
+        Key,
+        Value
+    }
 
     // A tagged element-position binding for KV-shaped streams. At most one of
     // Key/Value is Present: StringSyntax attributes don't carry a position
@@ -1576,7 +1589,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         if (receiver is not IPropertyReferenceOperation
             {
                 Instance: { } instance,
-                Property: { Name: "Keys" or "Values", ContainingType: { } propOwner } prop
+                Property: {Name: "Keys" or "Values", ContainingType: { } propOwner} prop
             })
         {
             return false;
@@ -1844,7 +1857,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         }
 
         var parts = value.Split('|', StringSplitOptions.RemoveEmptyEntries);
-        return SyntaxInfo.PresentUnion([..parts]);
+        return SyntaxInfo.PresentUnion([.. parts]);
     }
 
     // For a read of `anon.Prop`, find the originating `new { … }` that produced
@@ -1923,7 +1936,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                 var syntax = localRef.Local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
                 var sourceSyntax = syntax switch
                 {
-                    VariableDeclaratorSyntax { Initializer.Value: { } init } => init,
+                    VariableDeclaratorSyntax {Initializer.Value: { } init} => init,
                     ForEachStatementSyntax forEach => forEach.Expression,
                     _ => null
                 };
