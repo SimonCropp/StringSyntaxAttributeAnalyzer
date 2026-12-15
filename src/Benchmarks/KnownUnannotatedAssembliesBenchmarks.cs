@@ -17,7 +17,7 @@ public class KnownUnannotatedAssembliesBenchmarks
     public void Setup()
     {
         var tree = CSharpSyntaxTree.ParseText(BuildSource(CallSites));
-        var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+        var references = ((string) AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
             .Split(Path.PathSeparator)
             .Where(_ => _.Length > 0)
             .Select(MetadataReference (_) => MetadataReference.CreateFromFile(_))
@@ -32,9 +32,21 @@ public class KnownUnannotatedAssembliesBenchmarks
         analyzers = [new MismatchAnalyzer()];
     }
 
+    // See AnalyzerBenchmarks.Cleanup.
+    [GlobalCleanup]
+    public void Cleanup()
+    {
+        compilation = null!;
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+    }
+
+    // A clone, so each iteration compiles rather than reading the diagnostics the
+    // first call cached. See AnalyzerBenchmarks.CompileOnly.
     [Benchmark(Baseline = true)]
     public int CompileOnly() =>
-        compilation.GetDiagnostics().Length;
+        compilation.Clone().GetDiagnostics().Length;
 
     [Benchmark]
     public int Analyze() =>
