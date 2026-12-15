@@ -114,8 +114,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             // functions get bucketed separately by ResolveContainingMethod
             // since Roslyn doesn't fire a separate block callback for them;
             // property getters fire as their own block with MethodKind.PropertyGet.
-            start.RegisterOperationBlockAction(
-                _ => AnalyzeBlockForMissingReturnAnnotation(_, linqFlow));
+            start.RegisterOperationBlockAction(_ => AnalyzeBlockForMissingReturnAnnotation(_, linqFlow));
         });
     }
 
@@ -167,6 +166,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             {
                 return;
             }
+
             value = s;
         }
         else if (attribute.IsNamed(SyntaxAttributeExtensions.ReturnSyntaxAttributeName))
@@ -178,6 +178,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             {
                 return;
             }
+
             value = options[0];
         }
         else
@@ -294,7 +295,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var declaration = (LocalDeclarationStatementSyntax)context.Node;
+        var declaration = (LocalDeclarationStatementSyntax) context.Node;
 
         // Multi-declarator locals share trivia and a single comment maps to all of
         // them — too risky to remove. Skip; SSA008 won't fire for those.
@@ -417,6 +418,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                 value = s;
                 return true;
             }
+
             return false;
         }
 
@@ -429,6 +431,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                 value = options[0];
                 return true;
             }
+
             return false;
         }
 
@@ -447,9 +450,10 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         NameConventionsOption conventions,
         LinqFlow linqFlow)
     {
-        var argument = (IArgumentOperation)context.Operation;
+        var argument = (IArgumentOperation) context.Operation;
         var parameter = argument.Parameter;
-        if (parameter is null)
+        if (parameter is null ||
+            IsLiteral(argument.Value))
         {
             return;
         }
@@ -457,6 +461,11 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         var conventionsEnabled = conventions.IsEnabled(context.Operation.Syntax.SyntaxTree);
         var targetInfo = GetSyntaxFromAttributes(parameter.GetAttributes());
         targetInfo = ApplyConvention(targetInfo, parameter, conventionsEnabled);
+        if (IsInertTarget(parameter, targetInfo))
+        {
+            return;
+        }
+
         var (sourceSymbol, sourceInfo) = GetSourceInfo(argument.Value, linqFlow, conventionsEnabled);
         Report(
             context,
@@ -475,7 +484,12 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         NameConventionsOption conventions,
         LinqFlow linqFlow)
     {
-        var assignment = (ISimpleAssignmentOperation)context.Operation;
+        var assignment = (ISimpleAssignmentOperation) context.Operation;
+        if (IsLiteral(assignment.Value))
+        {
+            return;
+        }
+
         var targetSymbol = GetSymbol(assignment.Target);
         if (targetSymbol is null)
         {
@@ -485,7 +499,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             // the normal mismatch / missing-source checks.
             if (assignment.Target is IPropertyReferenceOperation
                 {
-                    Property: { ContainingType.IsAnonymousType: true } anonProperty
+                    Property: {ContainingType.IsAnonymousType: true} anonProperty
                 } &&
                 LanguageCommentReader.TryReadFromNode(assignment.Syntax, out var anonValue))
             {
@@ -509,6 +523,11 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
 
         var conventionsEnabled = conventions.IsEnabled(context.Operation.Syntax.SyntaxTree);
         var targetInfo = GetSyntax(targetSymbol, conventionsEnabled);
+        if (IsInertTarget(targetSymbol, targetInfo))
+        {
+            return;
+        }
+
         var (sourceSymbol, sourceInfo) = GetSourceInfo(assignment.Value, linqFlow, conventionsEnabled);
         Report(
             context,
@@ -536,8 +555,12 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         NameConventionsOption conventions,
         LinqFlow linqFlow)
     {
-        var declarator = (IVariableDeclaratorOperation)context.Operation;
+        var declarator = (IVariableDeclaratorOperation) context.Operation;
+
+        // The literal check goes before the comment read, which scans every comment in
+        // the declaration statement and runs for every local with an initializer.
         if (declarator.Initializer?.Value is not { } initializer ||
+            IsLiteral(initializer) ||
             !LanguageCommentReader.TryRead(declarator.Symbol, out _))
         {
             return;
@@ -545,6 +568,11 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
 
         var conventionsEnabled = conventions.IsEnabled(context.Operation.Syntax.SyntaxTree);
         var targetInfo = GetSyntax(declarator.Symbol, conventionsEnabled);
+        if (IsInertTarget(declarator.Symbol, targetInfo))
+        {
+            return;
+        }
+
         var (sourceSymbol, sourceInfo) = GetSourceInfo(initializer, linqFlow, conventionsEnabled);
         Report(
             context,
@@ -563,7 +591,12 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         NameConventionsOption conventions,
         LinqFlow linqFlow)
     {
-        var init = (IPropertyInitializerOperation)context.Operation;
+        var init = (IPropertyInitializerOperation) context.Operation;
+        if (IsLiteral(init.Value))
+        {
+            return;
+        }
+
         var conventionsEnabled = conventions.IsEnabled(context.Operation.Syntax.SyntaxTree);
         var (sourceSymbol, sourceInfo) = GetSourceInfo(init.Value, linqFlow, conventionsEnabled);
         var patterns = suppression.GetPatterns(context.Operation.Syntax.SyntaxTree);
@@ -597,7 +630,12 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         NameConventionsOption conventions,
         LinqFlow linqFlow)
     {
-        var init = (IFieldInitializerOperation)context.Operation;
+        var init = (IFieldInitializerOperation) context.Operation;
+        if (IsLiteral(init.Value))
+        {
+            return;
+        }
+
         var conventionsEnabled = conventions.IsEnabled(context.Operation.Syntax.SyntaxTree);
         var (sourceSymbol, sourceInfo) = GetSourceInfo(init.Value, linqFlow, conventionsEnabled);
         var patterns = suppression.GetPatterns(context.Operation.Syntax.SyntaxTree);
@@ -703,7 +741,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         {
             foreach (var op in rootOp.DescendantsAndSelf())
             {
-                if (op is not IReturnOperation { ReturnedValue: { } returnedValue } returnOp)
+                if (op is not IReturnOperation {ReturnedValue: { } returnedValue} returnOp)
                 {
                     continue;
                 }
@@ -712,15 +750,15 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
 
                 if (!perMethod.TryGetValue(containing, out var acc))
                 {
-                    acc = new();
+                    acc = new(FindReturnAnnotationHost(containing));
                     perMethod[containing] = acc;
-                    if (acc.Contradicted)
-                    {
-                        continue;
-                    }
                 }
 
-                if (acc.Contradicted)
+                // A method that can never be reported needs none of its returns
+                // resolved. That is most of them: every lambda body is a return, and
+                // most methods return something other than a string.
+                if (acc.Host is null ||
+                    acc.Contradicted)
                 {
                     continue;
                 }
@@ -737,66 +775,11 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        foreach (var kvp in perMethod)
+        foreach (var acc in perMethod.Values)
         {
-            var method = kvp.Key;
-            var acc = kvp.Value;
-            if (acc.Contradicted ||
+            if (acc.Host is null ||
+                acc.Contradicted ||
                 acc.Collected.Count == 0)
-            {
-                continue;
-            }
-
-            // For property getters the attribute home is the IPropertySymbol —
-            // `[StringSyntax]` lives on the property per its AttributeUsage, not
-            // on the synthesized getter method. Indexers are out of scope: their
-            // declaration syntax (IndexerDeclarationSyntax) has no plain
-            // identifier to anchor the diagnostic on.
-            ISymbol attributeHolder;
-            ITypeSymbol returnType;
-            if (method.MethodKind == MethodKind.PropertyGet)
-            {
-                if (method.AssociatedSymbol is
-                    not IPropertySymbol { IsIndexer: false } property)
-                {
-                    continue;
-                }
-                attributeHolder = property;
-                returnType = property.Type;
-            }
-            else if (method.MethodKind is
-                     MethodKind.Ordinary or
-                     MethodKind.LocalFunction)
-            {
-                attributeHolder = method;
-                returnType = method.ReturnType;
-            }
-            else
-            {
-                continue;
-            }
-
-            if (!returnType.IsTaggableScalar())
-            {
-                continue;
-            }
-
-            // Present or an explicit `[StringSyntax("*")]` (Any) both count as already
-            // annotated — the author has stated the return syntax (or that any is
-            // acceptable), so don't demand a return tag.
-            if (GetSyntaxFromAttributes(attributeHolder.GetAttributes()).State is
-                SyntaxState.Present or
-                SyntaxState.Any)
-            {
-                continue;
-            }
-
-            // `[return: ...]` only applies to methods/local functions — for
-            // property getters the property's own attributes are authoritative.
-            if (attributeHolder is IMethodSymbol asMethod &&
-                GetSyntaxFromAttributes(asMethod.GetReturnTypeAttributes()).State is
-                    SyntaxState.Present or
-                    SyntaxState.Any)
             {
                 continue;
             }
@@ -817,13 +800,77 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                     break;
                 }
             }
+
             if (!allAgree)
             {
                 continue;
             }
 
-            ReportMissingReturnAnnotation(blockContext, attributeHolder, value);
+            ReportMissingReturnAnnotation(blockContext, acc.Host, value);
         }
+    }
+
+    // The symbol SSA009 would annotate for a method's returns, or null when it can never
+    // report the method. None of this depends on what the method returns, so it is
+    // decided once per method, before any of its returns is resolved.
+    static ISymbol? FindReturnAnnotationHost(IMethodSymbol method)
+    {
+        // For property getters the attribute home is the IPropertySymbol —
+        // `[StringSyntax]` lives on the property per its AttributeUsage, not
+        // on the synthesized getter method. Indexers are out of scope: their
+        // declaration syntax (IndexerDeclarationSyntax) has no plain
+        // identifier to anchor the diagnostic on.
+        ISymbol host;
+        ITypeSymbol returnType;
+        if (method.MethodKind == MethodKind.PropertyGet)
+        {
+            if (method.AssociatedSymbol is
+                not IPropertySymbol {IsIndexer: false} property)
+            {
+                return null;
+            }
+
+            host = property;
+            returnType = property.Type;
+        }
+        else if (method.MethodKind is
+                 MethodKind.Ordinary or
+                 MethodKind.LocalFunction)
+        {
+            host = method;
+            returnType = method.ReturnType;
+        }
+        else
+        {
+            return null;
+        }
+
+        if (!returnType.IsTaggableScalar())
+        {
+            return null;
+        }
+
+        // Present or an explicit `[StringSyntax("*")]` (Any) both count as already
+        // annotated — the author has stated the return syntax (or that any is
+        // acceptable), so don't demand a return tag.
+        if (GetSyntaxFromAttributes(host.GetAttributes()).State is
+            SyntaxState.Present or
+            SyntaxState.Any)
+        {
+            return null;
+        }
+
+        // `[return: ...]` only applies to methods/local functions — for
+        // property getters the property's own attributes are authoritative.
+        if (host is IMethodSymbol asMethod &&
+            GetSyntaxFromAttributes(asMethod.GetReturnTypeAttributes()).State is
+                SyntaxState.Present or
+                SyntaxState.Any)
+        {
+            return null;
+        }
+
+        return host;
     }
 
     // Returns nested in a lambda, local function, or query clause belong to that
@@ -847,8 +894,10 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         return outer;
     }
 
-    sealed class ReturnAccumulator
+    sealed class ReturnAccumulator(ISymbol? host)
     {
+        // What SSA009 would annotate; null when the method can never be reported.
+        public ISymbol? Host { get; } = host;
         public List<SyntaxInfo> Collected { get; } = [];
         public bool Contradicted { get; set; }
     }
@@ -891,17 +940,15 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         NameConventionsOption conventions,
         LinqFlow linqFlow)
     {
-        var binary = (IBinaryOperation)context.Operation;
-        if (binary.OperatorKind is not (BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals))
+        var binary = (IBinaryOperation) context.Operation;
+        if (binary.OperatorKind is not (BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals) ||
+            IsLiteral(binary.LeftOperand) ||
+            IsLiteral(binary.RightOperand))
         {
             return;
         }
 
-        var suppressedNamespaces = suppression.GetPatterns(context.Operation.Syntax.SyntaxTree);
         var conventionsEnabled = conventions.IsEnabled(context.Operation.Syntax.SyntaxTree);
-
-        var (leftSymbol, leftInfo) = GetSourceInfo(binary.LeftOperand, linqFlow, conventionsEnabled);
-        var (rightSymbol, rightInfo) = GetSourceInfo(binary.RightOperand, linqFlow, conventionsEnabled);
 
         // Unknown side (literal, concatenation, await) — suppress. Comparing to a literal
         // is common and fine; the analyzer can't infer intent from an opaque expression.
@@ -909,12 +956,21 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         // locals that can host a `//language=` comment — both have a fix site, which is
         // the whole line between NotPresent and Unknown. An explicit `[StringSyntax("*")]`
         // wildcard (Any) likewise accepts any syntax, so a comparison against it can never
-        // be a mismatch.
-        if (leftInfo.State is SyntaxState.Unknown or SyntaxState.Any ||
-            rightInfo.State is SyntaxState.Unknown or SyntaxState.Any)
+        // be a mismatch. Each side is checked as soon as it is resolved, so an opaque left
+        // side never pays for resolving the right.
+        var (leftSymbol, leftInfo) = GetSourceInfo(binary.LeftOperand, linqFlow, conventionsEnabled);
+        if (leftInfo.State is SyntaxState.Unknown or SyntaxState.Any)
         {
             return;
         }
+
+        var (rightSymbol, rightInfo) = GetSourceInfo(binary.RightOperand, linqFlow, conventionsEnabled);
+        if (rightInfo.State is SyntaxState.Unknown or SyntaxState.Any)
+        {
+            return;
+        }
+
+        var suppressedNamespaces = suppression.GetPatterns(context.Operation.Syntax.SyntaxTree);
 
         if (leftInfo.State == SyntaxState.Present && rightInfo.State == SyntaxState.Present)
         {
@@ -986,7 +1042,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             // read of one carries no usable metadata. Return null so GetSyntax
             // maps it to Unknown and SSA002/003 don't fire on values read from
             // `.Select(_ => new { _.Tagged })` projections.
-            IPropertyReferenceOperation { Property.ContainingType.IsAnonymousType: true } => null,
+            IPropertyReferenceOperation {Property.ContainingType.IsAnonymousType: true} => null,
             IPropertyReferenceOperation prop => prop.Property,
             IFieldReferenceOperation field => field.Field.ResolveBackingField(),
             IParameterReferenceOperation param => param.Parameter.ResolveAccessorValue(),
@@ -1029,7 +1085,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                 if (comment.IndexOf('|') >= 0)
                 {
                     return SyntaxInfo.PresentUnion(
-                        [..comment.Split('|', StringSplitOptions.RemoveEmptyEntries)]);
+                        [.. comment.Split('|', StringSplitOptions.RemoveEmptyEntries)]);
                 }
 
                 return SyntaxInfo.Present(comment);
@@ -1081,7 +1137,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             // the containing type, otherwise `[ReturnSyntax(Syntax.Json)] delegate string
             // Producer();` is invisible at the call site and the codefix that writes it
             // never clears its own diagnostic.
-            if (method is { MethodKind: MethodKind.DelegateInvoke, ContainingType: { } delegateType })
+            if (method is {MethodKind: MethodKind.DelegateInvoke, ContainingType: { } delegateType})
             {
                 var delegateInfo = GetSyntaxFromAttributes(delegateType.GetAttributes());
                 if (delegateInfo.State is SyntaxState.Present or SyntaxState.Any)
@@ -1103,6 +1159,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             {
                 return paramInfo;
             }
+
             info = paramInfo;
         }
 
@@ -1144,6 +1201,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                 {
                     return SyntaxInfo.Present(s);
                 }
+
                 return new(SyntaxState.Present, []);
             }
 
@@ -1160,6 +1218,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                 {
                     return SyntaxInfo.Present(values[0]);
                 }
+
                 return SyntaxInfo.PresentUnion(values);
             }
 
@@ -1182,25 +1241,11 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         NamespaceSuppression suppression,
         string[] suppressedNamespaces)
     {
-        if (source.State == SyntaxState.Unknown ||
-            target.State == SyntaxState.Unknown)
-        {
-            return;
-        }
-
-        // A `[StringSyntax("*")]` wildcard on either side accepts any syntax — no
-        // mismatch (SSA001), no missing source (SSA002), no dropped format (SSA003).
-        if (source.State == SyntaxState.Any ||
-            target.State == SyntaxState.Any)
-        {
-            return;
-        }
-
-        // Target is object/T/params object[] without StringSyntax — treat as a generic
-        // value slot (log methods, collections, println, ToString-ers). The source's
-        // format info isn't being meaningfully "dropped", so suppress SSA003/SSA001.
-        if (target.State == SyntaxState.NotPresent &&
-            targetSymbol.GetTargetType().IsGenericValueSlot())
+        // An Unknown side has nothing to compare, and a `[StringSyntax("*")]` wildcard on
+        // either side accepts any syntax — no mismatch (SSA001), no missing source
+        // (SSA002), no dropped format (SSA003). IsInertTarget covers the target side.
+        if (source.State is SyntaxState.Unknown or SyntaxState.Any ||
+            IsInertTarget(targetSymbol, target))
         {
             return;
         }
@@ -1276,6 +1321,25 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // The target half of Report's early exits: a target nothing flowing into it can be
+    // reported against. Unknown has nothing to compare and Any accepts every syntax. An
+    // untagged object/T/params object[] slot (log methods, collections, println,
+    // ToString-ers) takes strings as plain values, so a source's syntax isn't being
+    // meaningfully "dropped" there. The flow rules ask this before resolving the source,
+    // which is the expensive half, so `list.Add(x)` never resolves `x`.
+    static bool IsInertTarget(ISymbol targetSymbol, SyntaxInfo target) =>
+        target.State is SyntaxState.Unknown or SyntaxState.Any ||
+        (target.State == SyntaxState.NotPresent &&
+         targetSymbol.GetTargetType().IsGenericValueSlot());
+
+    // A literal resolves to no symbol, so GetSourceInfo reads it as Unknown and nothing
+    // can be reported. `null`, `0`, `""` and `true` are the commonest values there are,
+    // so the flow rules check for one before resolving anything else. Unwrapped the way
+    // GetSourceInfo unwraps, so `(object) null` counts as a literal and `x ?? ""` does
+    // not, matching what it reads.
+    static bool IsLiteral(IOperation operation) =>
+        operation.Unwrap() is ILiteralOperation;
+
     // `[UnionSyntax(..., "Text", ...)]` declares that the slot also accepts plain text,
     // and an untagged value IS plain text — annotating it wouldn't make it more correct,
     // just noisier. Scoped to unions (>1 value) so a strict `[StringSyntax("Text")]` still
@@ -1299,6 +1363,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                 return true;
             }
         }
+
         return false;
     }
 
@@ -1355,6 +1420,9 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
     // KvpBindings handles the key/value position split for foreach over a
     // key-value stream (Dictionary, IGrouping, IEnumerable<KeyValuePair<,>>,
     // etc). A single loop-variable can be in at most one of the two maps.
+    //
+    // Reassignments rides along because every path that infers a local's tag from its
+    // initializer already carries this bag, and it is per-compilation state too.
     sealed class LinqFlow
     {
         public ConcurrentDictionary<ILocalSymbol, ImmutableArray<string>> LocalBindings { get; } =
@@ -1362,9 +1430,15 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
 
         public ConcurrentDictionary<ILocalSymbol, KvpBinding> KvpBindings { get; } =
             new(SymbolEqualityComparer.Default);
+
+        public ReassignmentIndex Reassignments { get; } = new();
     }
 
-    enum KvpPosition { Key, Value }
+    enum KvpPosition
+    {
+        Key,
+        Value
+    }
 
     // A tagged element-position binding for KV-shaped streams. At most one of
     // Key/Value is Present: StringSyntax attributes don't carry a position
@@ -1576,7 +1650,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         if (receiver is not IPropertyReferenceOperation
             {
                 Instance: { } instance,
-                Property: { Name: "Keys" or "Values", ContainingType: { } propOwner } prop
+                Property: {Name: "Keys" or "Values", ContainingType: { } propOwner} prop
             })
         {
             return false;
@@ -1844,7 +1918,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         }
 
         var parts = value.Split('|', StringSplitOptions.RemoveEmptyEntries);
-        return SyntaxInfo.PresentUnion([..parts]);
+        return SyntaxInfo.PresentUnion([.. parts]);
     }
 
     // For a read of `anon.Prop`, find the originating `new { … }` that produced
@@ -1923,7 +1997,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                 var syntax = localRef.Local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
                 var sourceSyntax = syntax switch
                 {
-                    VariableDeclaratorSyntax { Initializer.Value: { } init } => init,
+                    VariableDeclaratorSyntax {Initializer.Value: { } init} => init,
                     ForEachStatementSyntax forEach => forEach.Expression,
                     _ => null
                 };
@@ -2012,65 +2086,6 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         return null;
     }
 
-    // A local that is assigned again no longer holds what its initializer held, so
-    // inferring a tag from the initializer states something untrue of every use after the
-    // assignment. On `var current = Json; current = Xml; TakeXml(current);` that produced a
-    // pair no single edit could satisfy: SSA003 asking for `current` to be tagged xml, and
-    // SSA001 insisting it was Json.
-    //
-    // Saying what the tag is at each individual use would take flow analysis. Declining to
-    // infer is the honest answer, and leaves the local NotPresent — so the `//language=`
-    // path and its codefix still apply, and what remains all points at the same edit.
-    static bool IsReassigned(ILocalReferenceOperation localRef)
-    {
-        // A local's scope is the block enclosing its declaration, so every assignment to
-        // it — including inside nested blocks and lambdas — is a descendant of that node.
-        if (localRef.Local.FindDeclarationStatement()?.Parent is not { } scope ||
-            localRef.SemanticModel is not { } semanticModel)
-        {
-            return false;
-        }
-
-        foreach (var node in scope.DescendantNodes())
-        {
-            IdentifierNameSyntax? identifier;
-            if (node is AssignmentExpressionSyntax assignment)
-            {
-                // Covers `=` and the compound forms alike; both replace the value.
-                identifier = assignment.Left as IdentifierNameSyntax;
-            }
-            else if (node is ArgumentSyntax argument &&
-                     !argument.RefKindKeyword.IsKind(SyntaxKind.None))
-            {
-                // `Try(out current)` and `ref current` rebind it just as much. An
-                // `out var` declares a *new* local, and is a DeclarationExpressionSyntax
-                // rather than an identifier, so it falls out here.
-                identifier = argument.Expression as IdentifierNameSyntax;
-            }
-            else
-            {
-                continue;
-            }
-
-            // Name first: the symbol lookup is the expensive half, and only runs for the
-            // handful of nodes that could possibly refer to this local.
-            if (identifier is null ||
-                identifier.Identifier.ValueText != localRef.Local.Name)
-            {
-                continue;
-            }
-
-            if (SymbolEqualityComparer.Default.Equals(
-                    semanticModel.GetSymbolInfo(identifier).Symbol,
-                    localRef.Local))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     // `var x = <expr>;` — trace <expr>'s SyntaxInfo and bind it to `x`. Only
     // Present results propagate; NotPresent/Unknown fall through so existing
     // local-level logic (language-injection comments, SSA002 codefix) still
@@ -2116,11 +2131,6 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             return false;
         }
 
-        if (IsReassigned(localRef))
-        {
-            return false;
-        }
-
         // `string s = s;` does not compile, but an analyzer sees it constantly — it is
         // what a half-typed rename looks like, and IDEs re-run analyzers on every
         // keystroke. Resolving `s` means resolving its initializer, which is `s`, so
@@ -2146,21 +2156,27 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         // through that, and almost none of them reach here.
         tracing ??= [];
         tracing.Add(localRef.Local);
+        SyntaxInfo resolved;
         try
         {
-            var (_, resolved) = GetSourceInfo(initializerOp, linqFlow, conventionsEnabled, tracing);
-            if (resolved.State != SyntaxState.Present)
-            {
-                return false;
-            }
-
-            info = resolved;
-            return true;
+            (_, resolved) = GetSourceInfo(initializerOp, linqFlow, conventionsEnabled, tracing);
         }
         finally
         {
             tracing.RemoveAt(tracing.Count - 1);
         }
+
+        // Reassignment only matters once the initializer tags the local, and almost no
+        // initializer does, so it is asked last. See ReassignmentIndex for why it is
+        // asked at all.
+        if (resolved.State != SyntaxState.Present ||
+            linqFlow.Reassignments.IsReassigned(localRef))
+        {
+            return false;
+        }
+
+        info = resolved;
+        return true;
     }
 
     // For element-returning LINQ (`.First()`, `.Single()`, `.ElementAt()` etc.)
