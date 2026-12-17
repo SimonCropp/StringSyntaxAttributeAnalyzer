@@ -40,22 +40,22 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             var linqFlow = new LinqFlow();
 
             start.RegisterOperationAction(
-                _ => AnalyzeArgument(_, suppression, conventions, linqFlow),
+                _ => AnalyzeArgument(_, suppression, conventions, publicApi, linqFlow),
                 OperationKind.Argument);
             start.RegisterOperationAction(
-                _ => AnalyzeSimpleAssignment(_, suppression, conventions, linqFlow),
+                _ => AnalyzeSimpleAssignment(_, suppression, conventions, publicApi, linqFlow),
                 OperationKind.SimpleAssignment);
             start.RegisterOperationAction(
-                _ => AnalyzePropertyInitializer(_, suppression, conventions, linqFlow),
+                _ => AnalyzePropertyInitializer(_, suppression, conventions, publicApi, linqFlow),
                 OperationKind.PropertyInitializer);
             start.RegisterOperationAction(
-                _ => AnalyzeFieldInitializer(_, suppression, conventions, linqFlow),
+                _ => AnalyzeFieldInitializer(_, suppression, conventions, publicApi, linqFlow),
                 OperationKind.FieldInitializer);
             start.RegisterOperationAction(
-                _ => AnalyzeVariableDeclarator(_, suppression, conventions, linqFlow),
+                _ => AnalyzeVariableDeclarator(_, suppression, conventions, publicApi, linqFlow),
                 OperationKind.VariableDeclarator);
             start.RegisterOperationAction(
-                _ => AnalyzeBinaryOperator(_, suppression, conventions, linqFlow),
+                _ => AnalyzeBinaryOperator(_, suppression, conventions, publicApi, linqFlow),
                 OperationKind.BinaryOperator);
             start.RegisterOperationAction(
                 _ => AnalyzeLoop(_, linqFlow),
@@ -74,6 +74,16 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                     SymbolKind.Property,
                     SymbolKind.Field,
                     SymbolKind.Method);
+
+                // SSA012: a shortcut that is ambiguous where it is applied, because the
+                // file also imports an attribute class of the same name. The generator
+                // leaves a shortcut out where that would break code that compiles, but an
+                // abstract class, like System.Text.Json.Serialization.JsonAttribute, never
+                // compiled as an attribute, and a shortcut an upstream exposes cannot be
+                // left out at all.
+                start.RegisterSyntaxNodeAction(
+                    AnalyzeAttributeForAmbiguousShortcut,
+                    SyntaxKind.Attribute);
             }
 
             // SSA008: a name-convention match makes the symbol's StringSyntax (or
@@ -114,7 +124,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             // functions get bucketed separately by ResolveContainingMethod
             // since Roslyn doesn't fire a separate block callback for them;
             // property getters fire as their own block with MethodKind.PropertyGet.
-            start.RegisterOperationBlockAction(_ => AnalyzeBlockForMissingReturnAnnotation(_, linqFlow));
+            start.RegisterOperationBlockAction(_ => AnalyzeBlockForMissingReturnAnnotation(_, publicApi, linqFlow));
         });
     }
 
@@ -128,10 +138,23 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         // offering to rewrite it as a shortcut too would ask for two fixes to one
         // attribute.
         TryGetConventionValue(context.Symbol, conventions, publicApi, context.CancellationToken, out var conventionValue);
+
+        // On a member other assemblies call, [StringSyntax] is what their tools read
+        // (IDE highlighting, the BCL and Roslyn analyzers), and none of them read a
+        // shortcut. Rewriting it there would strip the annotation from every consumer
+        // but this analyzer, so only [ReturnSyntax], which nothing else reads either, is
+        // offered the shortcut.
+        var exposed = publicApi.Exposes(context.Symbol);
         foreach (var attribute in context.Symbol.GetAttributes())
         {
             if (conventionValue is not null &&
                 IsRedundantByConvention(attribute, conventionValue))
+            {
+                continue;
+            }
+
+            if (exposed &&
+                attribute.IsStringSyntax())
             {
                 continue;
             }
@@ -194,15 +217,120 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var location = attribute.ApplicationSyntaxReference?
-            .GetSyntax(context.CancellationToken)
-            .GetLocation();
-        if (location is null)
+        if (attribute.ApplicationSyntaxReference?.GetSyntax(context.CancellationToken) is not { } syntax)
         {
             return;
         }
 
-        Rules.ReportRedundantShortcut(context, location, canonical);
+        // The shortcut has to bind to itself where the annotation is. In a file that also
+        // imports an attribute class of the same name, System.Text.Json.Serialization's
+        // abstract JsonAttribute say, `[Json]` is ambiguous (CS0104), and under a using
+        // inside a namespace it binds that class instead.
+        //
+        // A symbol action is handed no semantic model. RS1030 objects to building one
+        // because it would not be the model the driver analyzes the tree with, but under
+        // the driver it is: CompilationWithAnalyzers gives the compilation a caching
+        // SemanticModelProvider, which GetSemanticModel returns from. The call is also
+        // reached only for an annotation SSA007 is about to report.
+#pragma warning disable RS1030
+        var model = context.Compilation.GetSemanticModel(syntax.SyntaxTree);
+#pragma warning restore RS1030
+        if (!ShortcutBindsAt(model, syntax.SpanStart, canonical))
+        {
+            return;
+        }
+
+        Rules.ReportRedundantShortcut(context, syntax.GetLocation(), canonical);
+    }
+
+    // Whether `[name]` written at the position would bind to the shortcut. Bound
+    // speculatively, so every lookup rule is the compiler's own: usings inside a
+    // namespace, aliases, types declared in the enclosing namespaces.
+    static bool ShortcutBindsAt(SemanticModel model, int position, string name)
+    {
+        var bound = model.GetSpeculativeSymbolInfo(position, SyntaxFactory.Attribute(SyntaxFactory.IdentifierName(name))).Symbol;
+        var type = bound switch
+        {
+            IMethodSymbol constructor => constructor.ContainingType,
+            INamedTypeSymbol named => named,
+            _ => null
+        };
+        return type is not null &&
+               type.Name == $"{name}Attribute" &&
+               (name != "Any" || type.IsInShortcutNamespace());
+    }
+
+    static void AnalyzeAttributeForAmbiguousShortcut(SyntaxNodeAnalysisContext context)
+    {
+        // A shortcut takes no arguments, so `[XmlAttribute("id")]` means another attribute.
+        var attribute = (AttributeSyntax) context.Node;
+        if (attribute.Name is not IdentifierNameSyntax identifier ||
+            attribute.ArgumentList is {Arguments.Count: > 0})
+        {
+            return;
+        }
+
+        var written = identifier.Identifier.ValueText;
+        var name = written;
+        if (written.EndsWith("Attribute", StringComparison.Ordinal))
+        {
+            name = written.Substring(0, written.Length - "Attribute".Length);
+        }
+
+        if (!SyntaxAttributeExtensions.ShortcutAttributeNames.Contains(name))
+        {
+            return;
+        }
+
+        var info = context.SemanticModel.GetSymbolInfo(attribute, context.CancellationToken);
+        if (info.Symbol is not null ||
+            info.CandidateReason != CandidateReason.Ambiguous)
+        {
+            return;
+        }
+
+        // Only an ambiguity between the shortcut and another class of its own name, which
+        // is all an import can cause. One between `XmlAttribute` and
+        // `XmlAttributeAttribute` (CS1614) leaves which one was meant open.
+        var typeName = $"{name}Attribute";
+        var candidates = info.CandidateSymbols
+            .Select(_ => _ switch
+            {
+                IMethodSymbol constructor => constructor.ContainingType,
+                INamedTypeSymbol named => named,
+                _ => null
+            })
+            .Distinct(SymbolEqualityComparer.Default)
+            .OfType<INamedTypeSymbol>()
+            .ToArray();
+        if (candidates.Length < 2 ||
+            candidates.Any(_ => _.Name != typeName) ||
+            !candidates.Any(_ => _.IsInShortcutNamespace()))
+        {
+            return;
+        }
+
+        var other = candidates.First(_ => !_.IsInShortcutNamespace());
+        var host = GetAttributeHost(context.SemanticModel, attribute, context.CancellationToken);
+        Rules.ReportAmbiguousShortcut(context, attribute.GetLocation(), written, name, other, host);
+    }
+
+    // The declaration an attribute list sits on. A field's attributes apply to every
+    // declarator, and the message names the first.
+    static ISymbol? GetAttributeHost(SemanticModel model, AttributeSyntax attribute, Cancel cancel)
+    {
+        var declaration = attribute.Parent?.Parent;
+        if (declaration is BaseFieldDeclarationSyntax field)
+        {
+            declaration = field.Declaration.Variables.FirstOrDefault();
+        }
+
+        if (declaration is null)
+        {
+            return null;
+        }
+
+        return model.GetDeclaredSymbol(declaration, cancel);
     }
 
     static void AnalyzeSymbolForRedundantByConvention(
@@ -448,6 +576,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         OperationAnalysisContext context,
         NamespaceSuppression suppression,
         NameConventionsOption conventions,
+        PublicApiOption publicApi,
         LinqFlow linqFlow)
     {
         var argument = (IArgumentOperation) context.Operation;
@@ -475,6 +604,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             parameter,
             targetInfo,
             suppression,
+            publicApi,
             suppression.GetPatterns(context.Operation.Syntax.SyntaxTree));
     }
 
@@ -482,6 +612,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         OperationAnalysisContext context,
         NamespaceSuppression suppression,
         NameConventionsOption conventions,
+        PublicApiOption publicApi,
         LinqFlow linqFlow)
     {
         var assignment = (ISimpleAssignmentOperation) context.Operation;
@@ -515,6 +646,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                     anonProperty,
                     anonInfo,
                     suppression,
+                    publicApi,
                     suppression.GetPatterns(context.Operation.Syntax.SyntaxTree));
             }
 
@@ -537,6 +669,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             targetSymbol,
             targetInfo,
             suppression,
+            publicApi,
             suppression.GetPatterns(context.Operation.Syntax.SyntaxTree));
     }
 
@@ -553,6 +686,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         OperationAnalysisContext context,
         NamespaceSuppression suppression,
         NameConventionsOption conventions,
+        PublicApiOption publicApi,
         LinqFlow linqFlow)
     {
         var declarator = (IVariableDeclaratorOperation) context.Operation;
@@ -582,6 +716,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             declarator.Symbol,
             targetInfo,
             suppression,
+            publicApi,
             suppression.GetPatterns(context.Operation.Syntax.SyntaxTree));
     }
 
@@ -589,6 +724,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         OperationAnalysisContext context,
         NamespaceSuppression suppression,
         NameConventionsOption conventions,
+        PublicApiOption publicApi,
         LinqFlow linqFlow)
     {
         var init = (IPropertyInitializerOperation) context.Operation;
@@ -620,6 +756,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                 property,
                 targetInfo,
                 suppression,
+                publicApi,
                 patterns);
         }
     }
@@ -628,6 +765,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         OperationAnalysisContext context,
         NamespaceSuppression suppression,
         NameConventionsOption conventions,
+        PublicApiOption publicApi,
         LinqFlow linqFlow)
     {
         var init = (IFieldInitializerOperation) context.Operation;
@@ -653,6 +791,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                 field,
                 targetInfo,
                 suppression,
+                publicApi,
                 patterns);
         }
     }
@@ -716,6 +855,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
     //     tagged return.
     static void AnalyzeBlockForMissingReturnAnnotation(
         OperationBlockAnalysisContext blockContext,
+        PublicApiOption publicApi,
         LinqFlow linqFlow)
     {
         if (blockContext.OwningSymbol is not IMethodSymbol owner)
@@ -806,7 +946,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            ReportMissingReturnAnnotation(blockContext, acc.Host, value);
+            ReportMissingReturnAnnotation(blockContext, acc.Host, value, publicApi);
         }
     }
 
@@ -905,7 +1045,8 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
     static void ReportMissingReturnAnnotation(
         OperationBlockAnalysisContext context,
         ISymbol symbol,
-        string value)
+        string value,
+        PublicApiOption publicApi)
     {
         var declRef = symbol.DeclaringSyntaxReferences.FirstOrDefault();
         if (declRef is null)
@@ -926,18 +1067,22 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             return;
         }
 
+        // A property's fix would otherwise write a shortcut, which callers in other
+        // assemblies cannot read. A method's fix never does, but the flag costs nothing.
         Rules.ReportMissingReturnAnnotation(
             context,
             identifierLocation,
             declSyntax.GetLocation(),
             symbol,
-            value);
+            value,
+            publicApi.Exposes(symbol));
     }
 
     static void AnalyzeBinaryOperator(
         OperationAnalysisContext context,
         NamespaceSuppression suppression,
         NameConventionsOption conventions,
+        PublicApiOption publicApi,
         LinqFlow linqFlow)
     {
         var binary = (IBinaryOperation) context.Operation;
@@ -1010,7 +1155,8 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                 binary.Syntax.GetLocation(),
                 attributedSymbol: leftSymbol,
                 attributedInfo: leftInfo,
-                bareSymbol: rightSymbol);
+                bareSymbol: rightSymbol,
+                bareExposed: publicApi.Exposes(rightSymbol));
         }
         else if (rightInfo.State == SyntaxState.Present &&
                  leftInfo.State == SyntaxState.NotPresent)
@@ -1029,7 +1175,8 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                 binary.Syntax.GetLocation(),
                 attributedSymbol: rightSymbol,
                 attributedInfo: rightInfo,
-                bareSymbol: leftSymbol);
+                bareSymbol: leftSymbol,
+                bareExposed: publicApi.Exposes(leftSymbol));
         }
     }
 
@@ -1239,6 +1386,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
         ISymbol targetSymbol,
         SyntaxInfo target,
         NamespaceSuppression suppression,
+        PublicApiOption publicApi,
         string[] suppressedNamespaces)
     {
         // An Unknown side has nothing to compare, and a `[StringSyntax("*")]` wildcard on
@@ -1292,7 +1440,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
 
             // Fix site is the source symbol's declaration: add [StringSyntax] to a
             // field/property/parameter, or [ReturnSyntax] to a method.
-            Rules.ReportMissingSource(context, location, sourceSymbol, targetSymbol, target);
+            Rules.ReportMissingSource(context, location, sourceSymbol, targetSymbol, target, publicApi.Exposes(sourceSymbol));
             return;
         }
 
@@ -1317,7 +1465,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             }
 
             // Fix site is the target symbol's declaration (add StringSyntax matching source).
-            Rules.ReportDropped(context, location, sourceSymbol, targetSymbol, source);
+            Rules.ReportDropped(context, location, sourceSymbol, targetSymbol, source, publicApi.Exposes(targetSymbol));
         }
     }
 

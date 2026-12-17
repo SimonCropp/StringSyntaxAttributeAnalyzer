@@ -14,14 +14,17 @@
 //     analyzer, a plugin, anything a host loads rather than compiles against.
 // There every member counts as internal. `StringSyntaxAnalyzer_PublicApi=true` puts an
 // exe or test project back on the library side, for a host its plugins compile against.
+
 sealed class PublicApiOption(Compilation compilation, AnalyzerOptions options)
 {
     bool hasPublicApi = Resolve(compilation, options.AnalyzerConfigOptionsProvider.GlobalOptions);
 
-    // True when another assembly can call the symbol. SSA008 (through
-    // TryGetConventionValue, which SSA007 shares) and SSA010 both ask this, so the two
-    // never disagree about a member.
-    public bool Exposes(ISymbol symbol) =>
+    // True when another assembly can call the symbol. SSA007, SSA008 (through
+    // TryGetConventionValue) and SSA010 all ask this, so none of them disagree about a
+    // member. The fixable flow rules and SSA009 ask it too, so their fix writes
+    // [StringSyntax] rather than a shortcut on a member other tools read.
+    public bool Exposes(ISymbol? symbol) =>
+        symbol is not null &&
         hasPublicApi &&
         IsVisibleOutsideAssembly(symbol);
 

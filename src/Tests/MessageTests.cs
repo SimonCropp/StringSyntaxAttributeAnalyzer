@@ -6,6 +6,7 @@
 // The union cases are the reason this file exists. A multi-value set is rendered as
 // `[UnionSyntax("Json", "Xml")]`, never as one value containing the pipe that the
 // property bag uses as its machine-readable separator.
+
 public class MessageTests
 {
     [Test]
@@ -314,7 +315,7 @@ public class MessageTests
     {
         var source =
             """
-            public class Holder
+            class Holder
             {
                 [StringSyntax("Html")]
                 public string Value { get; set; } = null!;
@@ -366,6 +367,139 @@ public class MessageTests
 
         await Assert.That(diagnostic.GetMessage()).IsEqualTo(
             """property 'Holder.PageHtml' is visible outside its assembly and takes "Html" from its name alone, which only this analyzer reads. Fix: add [StringSyntax("Html")] to property 'Holder.PageHtml' (line 3).""");
+    }
+
+    [Test]
+    public async Task SSA011_ClashingShortcut_SameFile()
+    {
+        var diagnostic = ClashingShortcut(
+            ("Holder.cs",
+                """
+                using System.Xml;
+
+                class Holder
+                {
+                    internal XmlAttribute Attribute = null!;
+
+                    [Xml]
+                    internal string Body { get; set; } = null!;
+                }
+                """));
+
+        await Assert.That(diagnostic.GetMessage()).IsEqualTo(
+            """[Xml] is not generated in this project: XmlAttribute (line 5) refers to System.Xml.XmlAttribute, and a generated XmlAttribute would make it ambiguous (CS0104). Fix: write [StringSyntax("Xml")] here, or write System.Xml.XmlAttribute in full there and at every other unqualified use.""");
+    }
+
+    [Test]
+    public async Task SSA011_ClashingShortcut_OtherFile()
+    {
+        var diagnostic = ClashingShortcut(
+            ("Wrapper.cs",
+                """
+                using System.Xml;
+
+                class Wrapper
+                {
+                    internal XmlAttribute Attribute = null!;
+                }
+                """),
+            ("Holder.cs",
+                """
+                class Holder
+                {
+                    [Xml]
+                    internal string Body { get; set; } = null!;
+                }
+                """));
+
+        await Assert.That(diagnostic.GetMessage()).IsEqualTo(
+            """[Xml] is not generated in this project: XmlAttribute (Wrapper.cs:5) refers to System.Xml.XmlAttribute, and a generated XmlAttribute would make it ambiguous (CS0104). Fix: write [StringSyntax("Xml")] here, or write System.Xml.XmlAttribute in full there and at every other unqualified use.""");
+    }
+
+    [Test]
+    public async Task SSA011_ClashingShortcut_AppliedAttribute()
+    {
+        var diagnostic = ClashingShortcut(
+            ("Dto.cs",
+                """
+                using System.Xml.Serialization;
+
+                public class Dto
+                {
+                    [XmlAttribute("id")]
+                    public string Id { get; set; } = null!;
+                }
+                """),
+            ("Holder.cs",
+                """
+                class Holder
+                {
+                    [Xml]
+                    internal string Body { get; set; } = null!;
+                }
+                """));
+
+        await Assert.That(diagnostic.GetMessage()).IsEqualTo(
+            """[Xml] is not generated in this project: XmlAttribute (Dto.cs:5) refers to System.Xml.Serialization.XmlAttributeAttribute, and a generated XmlAttribute would make it ambiguous (CS1614). Fix: write [StringSyntax("Xml")] here, or write System.Xml.Serialization.XmlAttributeAttribute in full there and at every other unqualified use.""");
+    }
+
+    [Test]
+    public async Task SSA012_AmbiguousShortcut()
+    {
+        var source =
+            """
+            using System.Text.Json.Serialization;
+
+            class Dto
+            {
+                [Json]
+                public string Payload { get; set; } = null!;
+            }
+            """;
+
+        var diagnostic = await Single(source, "SSA012", emitShortcutAttributes: true);
+
+        await Assert.That(diagnostic.GetMessage()).IsEqualTo(
+            """[Json] on property 'Dto.Payload' is ambiguous: this file also imports System.Text.Json.Serialization.JsonAttribute (CS0104). Fix: replace it with [StringSyntax("Json")].""");
+    }
+
+    [Test]
+    public async Task SSA012_AmbiguousShortcut_Return()
+    {
+        var source =
+            """
+            using System.Text.Json.Serialization;
+
+            class Dto
+            {
+                [return: Json]
+                public string Build() => "{}";
+            }
+            """;
+
+        var diagnostic = await Single(source, "SSA012", emitShortcutAttributes: true);
+
+        await Assert.That(diagnostic.GetMessage()).IsEqualTo(
+            """[Json] on method 'Dto.Build' is ambiguous: this file also imports System.Text.Json.Serialization.JsonAttribute (CS0104). Fix: replace it with [ReturnSyntax("Json")].""");
+    }
+
+    // SSA011 comes from the generator, which reports through the driver rather than
+    // through an analyzer.
+    static Diagnostic ClashingShortcut(params (string Path, string Source)[] files)
+    {
+        var compilation = CSharpCompilation.Create(
+            "Tests",
+            files.Select(_ => CSharpSyntaxTree.ParseText(_.Source, path: _.Path)),
+            TrustedPlatformReferences.All,
+            new(OutputKind.DynamicallyLinkedLibrary));
+        CSharpGeneratorDriver
+            .Create(
+                generators: [new SyntaxConstantsGenerator().AsSourceGenerator()],
+                additionalTexts: [],
+                parseOptions: null,
+                optionsProvider: new OptOutOptionsProvider(emitShortcutAttributesValue: "true"))
+            .RunGeneratorsAndUpdateCompilation(compilation, out _, out var diagnostics);
+        return diagnostics.Single(_ => _.Id == "SSA011");
     }
 
     [Test]

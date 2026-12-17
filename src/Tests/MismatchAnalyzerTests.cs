@@ -1663,7 +1663,7 @@ public class MismatchAnalyzerTests
     {
         var source =
             """
-            public class Holder
+            class Holder
             {
                 [StringSyntax("Html")]
                 public string Body { get; set; } = "";
@@ -1755,7 +1755,7 @@ public class MismatchAnalyzerTests
     {
         var source =
             """
-            public class Holder
+            class Holder
             {
                 [StringSyntax(Syntax.Any)]
                 public string Anything { get; set; } = "";
@@ -1829,7 +1829,7 @@ public class MismatchAnalyzerTests
     {
         var source =
             """
-            public class Holder
+            class Holder
             {
                 [StringSyntax("html")]
                 public string Body { get; set; } = "";
@@ -2109,10 +2109,11 @@ public class MismatchAnalyzerTests
     }
 
     [Test]
-    public async Task StringSyntax_OptedIn_MatchesNameConvention_OnPublicMember_ReportsOnlySSA007()
+    public async Task StringSyntax_OptedIn_MatchesNameConvention_OnPublicMember_ReportsNothing()
     {
-        // On a member other assemblies see, SSA008 leaves the attribute alone, so only
-        // SSA007's rewrite is offered.
+        // On a member other assemblies see, the attribute is what their tools read.
+        // SSA008 would delete it and SSA007 would swap it for a shortcut they cannot
+        // read, so both leave it alone.
         var source =
             """
             public class Holder
@@ -2127,7 +2128,268 @@ public class MismatchAnalyzerTests
             editorConfig: "stringsyntax.name_conventions = enabled",
             emitShortcutAttributes: true);
 
+        await Assert.That(diagnostics).IsEmpty();
+    }
+
+    [Test]
+    public async Task ShortcutAttribute_OptedIn_StringSyntaxOnExposedMember_NoSSA007()
+    {
+        // Only the internal member is offered the shortcut. The public and protected
+        // ones keep [StringSyntax], which other assemblies' tools read.
+        var source =
+            """
+            public class Holder
+            {
+                [StringSyntax("Html")]
+                public string Body { get; set; } = "";
+
+                [StringSyntax("Xml")]
+                protected string Feed = "";
+
+                public void Load([StringSyntax("Regex")] string pattern) { }
+
+                [StringSyntax("Json")]
+                internal string Payload { get; set; } = "";
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, emitShortcutAttributes: true);
+
         await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA007"]);
+        await Assert.That(diagnostics[0].Properties["StringSyntaxValue"]).IsEqualTo("Json");
+    }
+
+    [Test]
+    public async Task SSA002_FixTargetExposed_CarriesExposedProperty()
+    {
+        // The codefix cannot tell which members other assemblies see, so the analyzer
+        // marks those fix sites for it.
+        var source =
+            """
+            public class Target
+            {
+                public void Consume([StringSyntax("Regex")] string value) { }
+            }
+
+            public class Holder
+            {
+                public string Exposed { get; set; } = "";
+                internal string Hidden { get; set; } = "";
+
+                public void Use(Target target)
+                {
+                    target.Consume(Exposed);
+                    target.Consume(Hidden);
+                }
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source);
+
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA002", "SSA002"]);
+        var exposed = diagnostics.Single(_ => _.GetMessage().Contains("'Holder.Exposed'"));
+        var hidden = diagnostics.Single(_ => _.GetMessage().Contains("'Holder.Hidden'"));
+        await Assert.That(exposed.Properties["Exposed"]).IsEqualTo("true");
+        await Assert.That(hidden.Properties.ContainsKey("Exposed")).IsFalse();
+    }
+
+    [Test]
+    public async Task SSA005_BareSideExposed_CarriesExposedProperty()
+    {
+        var source =
+            """
+            public class Holder
+            {
+                [StringSyntax("Regex")]
+                public string Pattern { get; set; } = "";
+
+                public string Exposed { get; set; } = "";
+                internal string Hidden { get; set; } = "";
+
+                public bool Same() => Pattern == Exposed || Pattern == Hidden;
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source);
+
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA005", "SSA005"]);
+        var exposed = diagnostics.Single(_ => _.GetMessage().Contains("'Holder.Exposed'"));
+        var hidden = diagnostics.Single(_ => _.GetMessage().Contains("'Holder.Hidden'"));
+        await Assert.That(exposed.Properties["Exposed"]).IsEqualTo("true");
+        await Assert.That(hidden.Properties.ContainsKey("Exposed")).IsFalse();
+    }
+
+    [Test]
+    public async Task SSA009_ExposedProperty_CarriesExposedProperty()
+    {
+        // A property's SSA009 fix writes a shortcut where one is available, so the
+        // analyzer marks the public one the same way as the flow rules' fix sites.
+        var source =
+            """
+            public class Holder
+            {
+                [StringSyntax("Json")]
+                string payload = "";
+
+                public string Exposed => payload;
+                internal string Hidden => payload;
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source);
+
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA009", "SSA009"]);
+        var exposed = diagnostics.Single(_ => _.GetMessage().Contains("'Holder.Exposed'"));
+        var hidden = diagnostics.Single(_ => _.GetMessage().Contains("'Holder.Hidden'"));
+        await Assert.That(exposed.Properties["Exposed"]).IsEqualTo("true");
+        await Assert.That(hidden.Properties.ContainsKey("Exposed")).IsFalse();
+    }
+
+    [Test]
+    [Arguments("build_property.StringSyntaxAnalyzer_PublicApi = false")]
+    [Arguments("build_property.IsTestProject = true")]
+    public async Task ShortcutAttribute_OptedIn_StringSyntaxOnPublicMember_NothingCompilesAgainst_ReportsSSA007(string editorConfig)
+    {
+        // Where nothing compiles against the assembly no member is exposed, so a public
+        // one is offered the shortcut like an internal one.
+        var source =
+            """
+            public class Holder
+            {
+                [StringSyntax("Html")]
+                public string Body { get; set; } = "";
+
+                public void Load([StringSyntax("Regex")] string pattern) { }
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, editorConfig, emitShortcutAttributes: true);
+
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA007", "SSA007"]);
+    }
+
+    // System.Text.Json.Serialization holds JsonAttribute, the abstract base of its
+    // attributes, so in a file that imports it `[Json]` is ambiguous (CS0104). SSA007
+    // offers only a shortcut that binds where the annotation is; [Html] still does.
+    [Test]
+    public async Task ShortcutAttribute_OptedIn_ShortcutAmbiguousInFile_SkipsSSA007()
+    {
+        var source =
+            """
+            using System.Text.Json.Serialization;
+
+            class Dto
+            {
+                [StringSyntax("Json")]
+                [JsonPropertyName("payload")]
+                public string Payload { get; set; } = "";
+
+                [StringSyntax("Html")]
+                public string Body { get; set; } = "";
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, emitShortcutAttributes: true);
+
+        var redundant = diagnostics.Single(_ => _.Id == "SSA007");
+        await Assert.That(redundant.GetMessage().Contains("\"Html\"")).IsTrue();
+    }
+
+    // A using inside a namespace is searched before the global using, so there `[Json]`
+    // binds System.Text.Json.Serialization.JsonAttribute rather than the shortcut.
+    [Test]
+    public async Task ShortcutAttribute_OptedIn_ShortcutShadowedInNamespace_SkipsSSA007()
+    {
+        var source =
+            """
+            namespace App
+            {
+                using System.Text.Json.Serialization;
+
+                class Dto
+                {
+                    [StringSyntax("Json")]
+                    public string Payload { get; set; } = "";
+                }
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, emitShortcutAttributes: true);
+
+        await Assert.That(diagnostics.Where(_ => _.Id == "SSA007")).IsEmpty();
+    }
+
+    [Test]
+    public async Task SSA012_ShortcutAmbiguousWithImportedAttributeClass()
+    {
+        var source =
+            """
+            using System.Text.Json.Serialization;
+
+            class Dto
+            {
+                [Json]
+                [JsonPropertyName("payload")]
+                public string Payload { get; set; } = "";
+
+                [return: Json]
+                public string Build() => "{}";
+
+                public void Load([JsonAttribute] string value) { }
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, emitShortcutAttributes: true);
+
+        var ambiguous = diagnostics.Where(_ => _.Id == "SSA012").ToArray();
+        await Assert.That(ambiguous.Length).IsEqualTo(3);
+        await Assert.That(ambiguous.All(_ => _.Properties["StringSyntaxValue"] == "Json")).IsTrue();
+    }
+
+    [Test]
+    public async Task SSA012_NotReported_WhereTheShortcutBinds()
+    {
+        var source =
+            """
+            using System.Text.Json.Serialization;
+
+            class Dto
+            {
+                [JsonPropertyName("payload")]
+                public string Payload { get; set; } = "";
+            }
+
+            class Holder
+            {
+                [StringSyntaxAttributeAnalyzer.Json]
+                public string Qualified { get; set; } = "";
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, emitShortcutAttributes: true);
+
+        await Assert.That(diagnostics.Where(_ => _.Id == "SSA012")).IsEmpty();
+    }
+
+    // [Xml] is left out where it would break `[XmlAttribute("id")]` (CS1614), so there is
+    // no shortcut to be ambiguous, and an attribute with arguments is never a shortcut.
+    [Test]
+    public async Task SSA012_NotReported_ForAnotherAttributeWithArguments()
+    {
+        var source =
+            """
+            using System.Xml.Serialization;
+
+            public class Dto
+            {
+                [XmlAttribute("id")]
+                public string Id { get; set; } = "";
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, emitShortcutAttributes: true);
+
+        await Assert.That(diagnostics.Where(_ => _.Id == "SSA012")).IsEmpty();
     }
 
     [Test]

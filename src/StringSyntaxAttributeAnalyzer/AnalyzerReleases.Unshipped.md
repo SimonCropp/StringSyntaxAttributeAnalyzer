@@ -12,3 +12,5 @@ SSA007 | StringSyntaxAttribute.Usage | Warning | StringSyntax can be replaced wi
 SSA008 | StringSyntaxAttribute.Usage | Warning | StringSyntax annotation is redundant due to a name convention
 SSA009 | StringSyntaxAttribute.Usage | Warning | Member returns a tagged value but has no return annotation
 SSA010 | StringSyntaxAttribute.Usage | Warning | Member visible to other assemblies is tagged only by its name
+SSA011 | StringSyntaxAttribute.Usage | Warning | Shortcut attribute is not generated because its name clashes with an imported type
+SSA012 | StringSyntaxAttribute.Usage | Warning | Shortcut attribute is ambiguous with an imported attribute class

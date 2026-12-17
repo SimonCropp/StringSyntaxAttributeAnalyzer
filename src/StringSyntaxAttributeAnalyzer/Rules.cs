@@ -10,6 +10,7 @@
 // Roslyn's analysis contexts share no common interface, so each Report method is typed
 // to the context its rule is registered against. SSA008 is registered twice and carries
 // an overload per context.
+
 static class Rules
 {
     // AddStringSyntaxCodeFixProvider duplicates this literal rather than referencing it:
@@ -20,6 +21,12 @@ static class Rules
     // SSA008 tells the fixer which redundancy shape it is looking at — an explicit
     // attribute to delete, or a `//language=` comment to strip.
     public const string ConventionTargetKey = "ConventionTarget";
+
+    // Present (as "true") when the fix site is visible to other assemblies
+    // (PublicApiOption.Exposes). Other tools read [StringSyntax] but not a shortcut, so
+    // the fixer writes the long form there. AddStringSyntaxCodeFixProvider duplicates
+    // this literal. Keep in sync.
+    public const string ExposedKey = "Exposed";
 
     // Messages name both declarations and spell out the fix. Build output — and
     // anything reading it, from CI logs to AI agents — only ever sees the message
@@ -129,6 +136,28 @@ static class Rules
         description: "Name conventions are opted in, so this analyzer reads the syntax from the name. Callers in other assemblies do not get it that way: an IDE highlighting a literal at a call site, and every other analyzer, read [StringSyntax] and nothing else. Annotate the declaration; SSA008 never reports that annotation as redundant on a member other assemblies can see. Apply mechanically with: dotnet format analyzers --diagnostics SSA010.",
         helpLinkUri: helpRoot + "SSA010.md");
 
+    // Raised by SyntaxConstantsGenerator, not the analyzer: the generator is what decides
+    // to leave a shortcut out.
+    static DiagnosticDescriptor clashingShortcut = new(
+        id: "SSA011",
+        title: "Shortcut attribute is not generated because its name clashes with an imported type",
+        messageFormat: "[{0}] is not generated in this project: {1}{2} refers to {3}, and a generated {4} would make it ambiguous ({5}). Fix: write {6} here, or write {3} in full there and at every other unqualified use.",
+        category: "StringSyntaxAttribute.Usage",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: "Shortcut attributes reach every file through the generated global using. Where a file also imports a namespace with a type the shortcut would make ambiguous, and uses that type unqualified, generating the shortcut would break code that compiles today, so the generator leaves that shortcut out. That is System.Xml.XmlAttribute named as a type (CS0104), or System.Xml.Serialization.XmlAttributeAttribute applied as [XmlAttribute] (CS1614). Uses of the shortcut then fail with CS0246; this warning says why. Write the long form, or write the other type in full where it is used so the shortcut is generated again.",
+        helpLinkUri: helpRoot + "SSA011.md");
+
+    static DiagnosticDescriptor ambiguousShortcut = new(
+        id: "SSA012",
+        title: "Shortcut attribute is ambiguous with an imported attribute class",
+        messageFormat: "[{0}] on {1} is ambiguous: this file also imports {2} (CS0104). Fix: replace it with {3}.",
+        category: "StringSyntaxAttribute.Usage",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: "The file imports a namespace that holds an attribute class with the shortcut's name, such as System.Text.Json.Serialization.JsonAttribute, so the shortcut does not bind here and the attribute fails with CS0104. The long form binds whatever the file imports. Apply mechanically with: dotnet format analyzers --diagnostics SSA012.",
+        helpLinkUri: helpRoot + "SSA012.md");
+
     public static readonly ImmutableArray<DiagnosticDescriptor> All =
     [
         formatMismatch,
@@ -140,7 +169,9 @@ static class Rules
         redundantStringSyntax,
         redundantByConvention,
         missingReturnAnnotation,
-        taggedOnlyByName
+        taggedOnlyByName,
+        clashingShortcut,
+        ambiguousShortcut
     ];
 
     // SSA001. No codefix — picking which side is wrong requires judgement, so there is
@@ -171,12 +202,14 @@ static class Rules
         Location location,
         ISymbol? fixTarget,
         ISymbol? targetSymbol,
-        SyntaxInfo target) =>
+        SyntaxInfo target,
+        bool fixTargetExposed) =>
         context.ReportDiagnostic(CreateFixable(
             missingSourceFormat,
             location,
             fixTarget,
             target,
+            fixTargetExposed,
             [
                 DescribeSymbol(fixTarget),
                 DescribeSymbol(targetSymbol),
@@ -192,12 +225,14 @@ static class Rules
         Location location,
         ISymbol? sourceSymbol,
         ISymbol? targetSymbol,
-        SyntaxInfo source) =>
+        SyntaxInfo source,
+        bool targetExposed) =>
         context.ReportDiagnostic(CreateFixable(
             droppedFormat,
             location,
             targetSymbol,
             source,
+            targetExposed,
             [
                 DescribeSymbol(sourceSymbol),
                 FormatAttribute(source.Values, sourceSymbol),
@@ -231,13 +266,13 @@ static class Rules
         Location location,
         ISymbol? attributedSymbol,
         SyntaxInfo attributedInfo,
-        ISymbol? bareSymbol) =>
+        ISymbol? bareSymbol,
+        bool bareExposed) =>
         context.ReportDiagnostic(Diagnostic.Create(
             equalityMissingFormat,
             location,
             additionalLocations: GetAdditionalLocations(bareSymbol),
-            properties: ImmutableDictionary<string, string?>.Empty
-                .Add(ValueKey, SyntaxValueMatcher.FormatValues(attributedInfo.Values)),
+            properties: FixProperties(SyntaxValueMatcher.FormatValues(attributedInfo.Values), bareExposed),
             messageArgs:
             [
                 DescribeSymbol(attributedSymbol),
@@ -319,12 +354,13 @@ static class Rules
         Location identifierLocation,
         Location declarationLocation,
         ISymbol symbol,
-        string value) =>
+        string value,
+        bool symbolExposed) =>
         context.ReportDiagnostic(Diagnostic.Create(
             missingReturnAnnotation,
             identifierLocation,
             additionalLocations: [declarationLocation],
-            properties: ImmutableDictionary<string, string?>.Empty.Add(ValueKey, value),
+            properties: FixProperties(value, symbolExposed),
             messageArgs:
             [
                 DescribeSymbol(symbol),
@@ -362,6 +398,70 @@ static class Rules
             ]));
     }
 
+    // SSA011. Created rather than reported: a generator reports through its own context.
+    // `written` is the reference as it appears (`XmlAttribute`, or `Xml` in an
+    // attribute), `code` the error generating the shortcut would cause there, and `site`
+    // comes from ReferenceSite. The fix names the long form, which works whatever the
+    // project imports.
+    public static Diagnostic CreateClashingShortcut(
+        Location location,
+        string name,
+        string written,
+        string clashingType,
+        string code,
+        string site) =>
+        Diagnostic.Create(
+            clashingShortcut,
+            location,
+            messageArgs:
+            [
+                name,
+                written,
+                site,
+                clashingType,
+                $"{name}Attribute",
+                code,
+                FormatAttribute([SyntaxAttributeExtensions.ShortcutValue(name)], null)
+            ]);
+
+    // SSA012. Reported on the attribute itself, which is also what the fix replaces, so
+    // the value is all the fixer needs. `written` is the name as it appears, `[Json]` or
+    // `[JsonAttribute]`.
+    public static void ReportAmbiguousShortcut(
+        SyntaxNodeAnalysisContext context,
+        Location location,
+        string written,
+        string name,
+        INamedTypeSymbol other,
+        ISymbol? host)
+    {
+        var value = SyntaxAttributeExtensions.ShortcutValue(name);
+        context.ReportDiagnostic(Diagnostic.Create(
+            ambiguousShortcut,
+            location,
+            properties: ImmutableDictionary<string, string?>.Empty.Add(ValueKey, value),
+            messageArgs:
+            [
+                written,
+                DescribeSymbol(host),
+                other.ToDisplayString(),
+                FormatAttribute([value], host)
+            ]));
+    }
+
+    // Where the reference that kept a shortcut out is, in Site's form: ` (line 12)` in
+    // the file of the use being reported, ` (D:\src\Holder.cs:12)` elsewhere.
+    public static string ReferenceSite(string useFile, string referenceFile, string referencePath, int line)
+    {
+        if (useFile == referenceFile ||
+            string.IsNullOrEmpty(referencePath))
+        {
+            return $" (line {line})";
+        }
+
+        return $" ({referencePath}:{line})";
+    }
+
     // Shared shape for SSA002/SSA003: the diagnostic carries the values to apply plus
     // the declaration to apply them to. The two rules order their message arguments
     // differently, so callers pass them in already-rendered.
@@ -370,6 +470,7 @@ static class Rules
         Location location,
         ISymbol? fixTarget,
         SyntaxInfo info,
+        bool fixTargetExposed,
         object?[] messageArgs) =>
         Diagnostic.Create(
             rule,
@@ -380,9 +481,19 @@ static class Rules
             // codefix splits back apart — never rendered into a message, where a pipe
             // would read as part of a single syntax value. Messages go through
             // FormatAttribute instead.
-            properties: ImmutableDictionary<string, string?>.Empty
-                .Add(ValueKey, SyntaxValueMatcher.FormatValues(info.Values)),
+            properties: FixProperties(SyntaxValueMatcher.FormatValues(info.Values), fixTargetExposed),
             messageArgs: messageArgs);
+
+    static ImmutableDictionary<string, string?> FixProperties(string values, bool exposed)
+    {
+        var properties = ImmutableDictionary<string, string?>.Empty.Add(ValueKey, values);
+        if (exposed)
+        {
+            properties = properties.Add(ExposedKey, "true");
+        }
+
+        return properties;
+    }
 
     // The fix clause for the two rules that have no codefix. Both sides already carry
     // an annotation, so the only honest advice is to name the two ways out: change the

@@ -286,10 +286,14 @@ public class SyntaxConstantsGenerator :
         "Any"
     ];
 
-    static string BuildShortcutAttributesBody(bool embed)
+    // Type names (`XmlAttribute`) to shortcut names (`Xml`).
+    static readonly ImmutableDictionary<string, string> shortcutsByTypeName =
+        shortcutNames.ToImmutableDictionary(_ => $"{_}Attribute", _ => _);
+
+    static string BuildShortcutAttributesBody(bool embed, string[] names)
     {
         var builder = new StringBuilder();
-        foreach (var name in shortcutNames)
+        foreach (var name in names)
         {
             var value = SyntaxAttributeExtensions.ShortcutValue(name);
             builder.Append(
@@ -420,28 +424,532 @@ public class SyntaxConstantsGenerator :
                 }
             });
 
-        var shortcutsAlreadyVisible = context.CompilationProvider.Select((compilation, _) =>
-            IsExposedByReference(compilation, "StringSyntaxAttributeAnalyzer.HtmlAttribute"));
+        // Where the generated global usings are in scope, the shortcut namespace reaches
+        // every file. Where they are not, a file imports it itself, if at all.
+        var globalUsingsEmitted = emitGlobals.Select(static (pair, _) => pair.Left && pair.Right);
 
         var emitShortcuts = context.AnalyzerConfigOptionsProvider
-            .Select((provider, _) =>
+            .Select(static (provider, _) =>
                 provider.GlobalOptions
                     .TryGetValue(
                         "build_property.StringSyntaxAnalyzer_EmitShortcutAttributes",
                         out var value) &&
-                string.Equals(value, "true", StringComparison.OrdinalIgnoreCase))
-            .Combine(shortcutsAlreadyVisible);
+                string.Equals(value, "true", StringComparison.OrdinalIgnoreCase));
+
+        // Two kinds of shortcut are skipped. Both checks look types up in the compilation,
+        // which changes on every edit, so both return at once in a project that has not
+        // opted in, which is every project by default.
+        //
+        // A shortcut a reference already exposes (an upstream that grants
+        // InternalsVisibleTo) is skipped, so the global using binds that copy instead of
+        // a second one (CS0436). Checked per name rather than through one sentinel: an
+        // upstream skips the shortcuts that clash there, so it can expose [Json] and
+        // not [Html].
+        var exposedShortcuts = emitShortcuts
+            .Combine(context.CompilationProvider)
+            .Select(static (pair, _) =>
+            {
+                var (emit, compilation) = pair;
+                if (!emit)
+                {
+                    return "";
+                }
+
+                return FindExposedShortcuts(compilation);
+            });
+
+        // A shortcut is also skipped where generating it would break a reference that
+        // compiles today. A file that names `XmlAttribute` unqualified, and imports
+        // System.Xml as well as the shortcut namespace, fails with CS0104 once
+        // StringSyntaxAttributeAnalyzer.XmlAttribute exists, and a `[XmlAttribute]` there
+        // that means System.Xml.Serialization.XmlAttributeAttribute fails with CS1614.
+        // FindClashes says what counts. The usings and the references are read from
+        // syntax, so a project that names no such type and applies no shortcut does no
+        // lookups.
+        var imports = context.SyntaxProvider
+            .CreateSyntaxProvider(
+                static (node, _) => IsCompilationUnitImport(node),
+                static (syntaxContext, _) => ReadImport((UsingDirectiveSyntax) syntaxContext.Node))
+            .Collect();
+
+        var references = context.SyntaxProvider
+            .CreateSyntaxProvider(
+                static (node, _) => IsUnqualifiedShortcutTypeName(node),
+                static (syntaxContext, _) => ReadReference((IdentifierNameSyntax) syntaxContext.Node))
+            .Collect();
+
+        // Every attribute named like a shortcut, `[Xml]` or `[XmlAttribute]`, qualified or
+        // not. The unqualified ones are references FindClashes weighs; any of them can be
+        // a use SSA011 reports.
+        var shortcutUses = context.SyntaxProvider
+            .CreateSyntaxProvider(
+                static (node, _) => IsShortcutUse(node),
+                static (syntaxContext, _) => ReadShortcutUse((AttributeSyntax) syntaxContext.Node))
+            .Collect();
+
+        var clashes = emitShortcuts
+            .Combine(globalUsingsEmitted)
+            .Combine(exposedShortcuts)
+            .Combine(imports)
+            .Combine(references)
+            .Combine(shortcutUses)
+            .Combine(context.CompilationProvider)
+            .Select(static (pair, _) =>
+            {
+                var ((((((emit, globalUsings), exposed), importList), referenceList), useList), compilation) = pair;
+                if (!emit)
+                {
+                    return ImmutableArray<Clash>.Empty;
+                }
+
+                var all = referenceList.AddRange(useList
+                    .Where(_ => _.Unqualified)
+                    .Select(_ => new Reference(_.FilePath, _.Name, _.Written, true, _.DisplayPath, _.Line)));
+                if (all.IsEmpty)
+                {
+                    return ImmutableArray<Clash>.Empty;
+                }
+
+                return FindClashes(compilation, globalUsings, SplitNames(exposed), importList, all);
+            });
+
+        // Only the names reach the generated file, comma-joined in shortcutNames order, so
+        // it is regenerated only when the set of skipped shortcuts changes.
+        var clashingNames = clashes.Select(static (list, _) => string.Join(",", list.Select(_ => _.Name)));
 
         context.RegisterSourceOutput(
-            emitShortcuts.Combine(useEmbedded),
-            (ctx, pair) =>
+            emitShortcuts
+                .Combine(exposedShortcuts)
+                .Combine(clashingNames)
+                .Combine(useEmbedded),
+            static (ctx, pair) =>
             {
-                var ((emit, alreadyVisible), embed) = pair;
-                if (emit && !alreadyVisible)
+                var (((emit, exposed), clashing), embed) = pair;
+                if (!emit)
                 {
-                    ctx.AddSource("Syntax.Shortcuts.g.cs", BuildShortcutAttributesBody(embed));
+                    return;
                 }
+
+                var names = shortcutNames
+                    .Except(SplitNames(exposed))
+                    .Except(SplitNames(clashing))
+                    .ToArray();
+                if (names.Length == 0)
+                {
+                    return;
+                }
+
+                ctx.AddSource("Syntax.Shortcuts.g.cs", BuildShortcutAttributesBody(embed, names));
             });
+
+        // SSA011. A skipped shortcut that the project applies fails with CS0246, which
+        // says nothing about why, so each such use also gets a warning naming the
+        // reference that kept the shortcut out.
+        context.RegisterSourceOutput(
+            clashes
+                .Combine(shortcutUses)
+                .Combine(context.CompilationProvider),
+            static (ctx, pair) =>
+            {
+                var ((clashList, uses), compilation) = pair;
+                ReportClashingUses(ctx, compilation, clashList, uses);
+            });
+    }
+
+    static string[] SplitNames(string names) =>
+        names.Split([','], StringSplitOptions.RemoveEmptyEntries);
+
+    // Comma-joined, in shortcutNames order, so equal inputs give an equal string.
+    static string FindExposedShortcuts(Compilation compilation) =>
+        string.Join(
+            ",",
+            shortcutNames.Where(_ => IsExposedByReference(compilation, $"{SyntaxAttributeExtensions.ShortcutAttributeNamespace}.{_}Attribute")));
+
+    // A namespace import at the compilation-unit level, which is where the generated
+    // `global using StringSyntaxAttributeAnalyzer;` sits. Only an import at that level
+    // can make a name ambiguous with it. A using inside a namespace declaration is
+    // searched first, so what it imports wins outright. An alias imports no names, and
+    // `using static` imports a type's members, not a namespace.
+    static bool IsCompilationUnitImport(SyntaxNode node) =>
+        node is UsingDirectiveSyntax
+        {
+            Alias: null,
+            Name: not null,
+            Parent: CompilationUnitSyntax
+        } directive &&
+        directive.StaticKeyword.IsKind(SyntaxKind.None);
+
+    static Import ReadImport(UsingDirectiveSyntax directive) =>
+        new(
+            directive.SyntaxTree.FilePath,
+            directive.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword),
+            NamespaceName(directive.Name!));
+
+    // Rebuilt from the identifiers, so trivia (`System . Xml`, a comment) and `@`
+    // escapes never reach the lookup. A compilation-unit using is resolved from the
+    // global namespace, so the name is already complete. An alias qualifier is dropped:
+    // `global::` adds nothing there, and an extern alias only narrows which reference
+    // the namespace comes from.
+    static string NamespaceName(NameSyntax name) =>
+        name switch
+        {
+            QualifiedNameSyntax qualified => $"{NamespaceName(qualified.Left)}.{qualified.Right.Identifier.ValueText}",
+            AliasQualifiedNameSyntax aliased => aliased.Name.Identifier.ValueText,
+            SimpleNameSyntax simple => simple.Identifier.ValueText,
+            _ => ""
+        };
+
+    // A type named like a shortcut (`XmlAttribute`) and written unqualified, outside a
+    // using directive and outside an attribute. Only such a reference can be made
+    // ambiguous by a shortcut:
+    //  * The right side of a qualified name or a member access is looked up in what is
+    //    on its left, never in the usings.
+    //  * A using directive's own names are resolved without the usings.
+    // Attribute names are looked up differently, among attribute classes only and with
+    // and without the `Attribute` suffix, so they come in through ReadShortcutUse.
+    static bool IsUnqualifiedShortcutTypeName(SyntaxNode node)
+    {
+        if (node is not IdentifierNameSyntax identifier ||
+            !shortcutsByTypeName.ContainsKey(identifier.Identifier.ValueText))
+        {
+            return false;
+        }
+
+        var qualified = node.Parent switch
+        {
+            QualifiedNameSyntax name => name.Right == node,
+            MemberAccessExpressionSyntax access => access.Name == node,
+            AliasQualifiedNameSyntax or MemberBindingExpressionSyntax => true,
+            _ => false
+        };
+        if (qualified ||
+            node.Parent is AttributeSyntax or NameEqualsSyntax or NameColonSyntax)
+        {
+            return false;
+        }
+
+        return node.FirstAncestorOrSelf<UsingDirectiveSyntax>() is null;
+    }
+
+    static Reference ReadReference(IdentifierNameSyntax identifier)
+    {
+        var span = identifier.GetLocation().GetMappedLineSpan();
+        return new(
+            identifier.SyntaxTree.FilePath,
+            shortcutsByTypeName[identifier.Identifier.ValueText],
+            identifier.Identifier.ValueText,
+            false,
+            span.Path,
+            span.StartLinePosition.Line + 1);
+    }
+
+    // Each shortcut that would break a reference, with the first such reference, in
+    // shortcutNames order. Only a reference whose file imports the shortcut namespace at
+    // the compilation-unit level can break, and then only through another namespace
+    // imported at that level: a global using imports into every file.
+    //
+    // What breaks it depends on how the name is looked up:
+    //  * A type name, `XmlAttribute`, breaks on any visible type of that name: CS0104.
+    //  * An attribute name is looked up among attribute classes only, both as written
+    //    and with `Attribute` appended. `[Xml]` and `[XmlAttribute]` break on another
+    //    attribute class named `XmlAttribute` (CS0104), and also, since the shortcut
+    //    then answers one of the two lookups and that class the other, `[Xml]` on one
+    //    named `Xml` and `[XmlAttribute]` on one named `XmlAttributeAttribute` (CS1614).
+    //    So System.Xml.XmlAttribute, which is no attribute, never breaks `[Xml]`, and
+    //    System.Xml.Serialization.XmlAttributeAttribute breaks `[XmlAttribute("id")]`.
+    //    An abstract attribute class breaks nothing: an attribute that binds to one
+    //    already fails with CS0653, so leaving the shortcut out would fix nothing and
+    //    cost every other file the shortcut. SSA012 reports such a use instead.
+    //
+    // Shortcuts a reference already exposes are left out: that copy clashes the same
+    // way, and not generating one changes nothing.
+    static ImmutableArray<Clash> FindClashes(
+        Compilation compilation,
+        bool globalUsingsEmitted,
+        string[] exposed,
+        ImmutableArray<Import> imports,
+        ImmutableArray<Reference> references)
+    {
+        const string shortcutNamespace = SyntaxAttributeExtensions.ShortcutAttributeNamespace;
+        var shortcutsEverywhere = globalUsingsEmitted;
+        var globalNamespaces = new List<string>();
+        var fileNamespaces = new Dictionary<string, List<string>>();
+        foreach (var import in imports)
+        {
+            if (import.IsGlobal &&
+                import.Namespace == shortcutNamespace)
+            {
+                shortcutsEverywhere = true;
+                continue;
+            }
+
+            if (import.IsGlobal)
+            {
+                globalNamespaces.Add(import.Namespace);
+                continue;
+            }
+
+            if (!fileNamespaces.TryGetValue(import.FilePath, out var list))
+            {
+                list = [];
+                fileNamespaces.Add(import.FilePath, list);
+            }
+
+            list.Add(import.Namespace);
+        }
+
+        var attributeType = compilation.GetTypeByMetadataName("System.Attribute");
+        var found = new Dictionary<string, Clash>();
+        var seen = new HashSet<(string, string, bool)>();
+        var lookups = new Dictionary<string, Found>();
+        foreach (var reference in references)
+        {
+            if (found.ContainsKey(reference.Name) ||
+                Array.IndexOf(exposed, reference.Name) >= 0 ||
+                !seen.Add((reference.FilePath, reference.Written, reference.InAttribute)))
+            {
+                continue;
+            }
+
+            fileNamespaces.TryGetValue(reference.FilePath, out var local);
+            local ??= [];
+            if (!shortcutsEverywhere &&
+                !local.Contains(shortcutNamespace))
+            {
+                continue;
+            }
+
+            var shortcutType = $"{reference.Name}Attribute";
+            // The other name an attribute lookup tries: `Xml` for `[Xml]`, and
+            // `XmlAttributeAttribute` for `[XmlAttribute]`.
+            string? partner = null;
+            if (reference.InAttribute)
+            {
+                partner = reference.Written == shortcutType ? $"{shortcutType}Attribute" : reference.Written;
+            }
+
+            foreach (var namespaceName in globalNamespaces.Concat(local))
+            {
+                if (namespaceName == shortcutNamespace)
+                {
+                    continue;
+                }
+
+                var sameName = Lookup($"{namespaceName}.{shortcutType}");
+                var breaks = reference.InAttribute ? sameName == Found.Attribute : sameName != Found.None;
+                if (breaks)
+                {
+                    found.Add(reference.Name, new(reference.Name, reference.Written, $"{namespaceName}.{shortcutType}", "CS0104", reference.FilePath, reference.DisplayPath, reference.Line));
+                    break;
+                }
+
+                if (partner is not null &&
+                    Lookup($"{namespaceName}.{partner}") == Found.Attribute)
+                {
+                    found.Add(reference.Name, new(reference.Name, reference.Written, $"{namespaceName}.{partner}", "CS1614", reference.FilePath, reference.DisplayPath, reference.Line));
+                    break;
+                }
+            }
+        }
+
+        return [.. shortcutNames.Where(found.ContainsKey).Select(_ => found[_])];
+
+        Found Lookup(string metadataName)
+        {
+            if (!lookups.TryGetValue(metadataName, out var result))
+            {
+                result = FindVisible(compilation, metadataName, attributeType);
+                lookups.Add(metadataName, result);
+            }
+
+            return result;
+        }
+    }
+
+    // `[Xml]`, `[XmlAttribute]` or a qualified form of either: an attribute that names a
+    // shortcut, whatever it binds to.
+    static bool TryGetShortcutName(AttributeSyntax attribute, [NotNullWhen(true)] out string? name)
+    {
+        name = null;
+        var simple = attribute.Name switch
+        {
+            QualifiedNameSyntax qualified => qualified.Right,
+            AliasQualifiedNameSyntax aliased => aliased.Name,
+            SimpleNameSyntax plain => plain,
+            _ => null
+        };
+        if (simple is not IdentifierNameSyntax identifier)
+        {
+            return false;
+        }
+
+        var text = identifier.Identifier.ValueText;
+        if (shortcutsByTypeName.TryGetValue(text, out name))
+        {
+            return true;
+        }
+
+        if (SyntaxAttributeExtensions.ShortcutAttributeNames.Contains(text))
+        {
+            name = text;
+            return true;
+        }
+
+        return false;
+    }
+
+    static bool IsShortcutUse(SyntaxNode node) =>
+        node is AttributeSyntax attribute &&
+        TryGetShortcutName(attribute, out _);
+
+    static ShortcutUse ReadShortcutUse(AttributeSyntax attribute)
+    {
+        TryGetShortcutName(attribute, out var name);
+        var span = attribute.Name.GetLocation().GetMappedLineSpan();
+        string written;
+        var unqualified = attribute.Name is IdentifierNameSyntax;
+        if (attribute.Name is IdentifierNameSyntax identifier)
+        {
+            written = identifier.Identifier.ValueText;
+        }
+        else
+        {
+            written = name!;
+        }
+
+        return new(
+            attribute.SyntaxTree.FilePath,
+            name!,
+            written,
+            unqualified,
+            attribute.SpanStart,
+            span.Path,
+            span.StartLinePosition.Line + 1);
+    }
+
+    // A use counts only while it binds to nothing in the compilation the generator sees,
+    // which has no shortcuts in it. A name that binds to some other attribute class was
+    // never the shortcut.
+    static void ReportClashingUses(
+        SourceProductionContext context,
+        Compilation compilation,
+        ImmutableArray<Clash> clashes,
+        ImmutableArray<ShortcutUse> uses)
+    {
+        if (clashes.IsEmpty ||
+            uses.IsEmpty)
+        {
+            return;
+        }
+
+        var byName = clashes.ToDictionary(_ => _.Name);
+        ILookup<string, SyntaxTree>? trees = null;
+        foreach (var use in uses)
+        {
+            if (!byName.TryGetValue(use.Name, out var clash))
+            {
+                continue;
+            }
+
+            trees ??= compilation.SyntaxTrees.ToLookup(_ => _.FilePath);
+            foreach (var tree in trees[use.FilePath])
+            {
+                var root = tree.GetRoot(context.CancellationToken);
+                if (use.Start >= root.FullSpan.End ||
+                    root.FindToken(use.Start).Parent?.FirstAncestorOrSelf<AttributeSyntax>() is not { } attribute ||
+                    attribute.SpanStart != use.Start)
+                {
+                    continue;
+                }
+
+                var bound = compilation
+                    .GetSemanticModel(tree)
+                    .GetSymbolInfo(attribute, context.CancellationToken)
+                    .Symbol;
+                if (bound is null)
+                {
+                    context.ReportDiagnostic(Rules.CreateClashingShortcut(attribute.Name.GetLocation(), clash.Name, clash.Written, clash.TypeName, clash.Code, Rules.ReferenceSite(use.FilePath, clash.FilePath, clash.DisplayPath, clash.Line)));
+                }
+
+                break;
+            }
+        }
+    }
+
+    // A namespace import at the compilation-unit level, global or not.
+    readonly record struct Import(string FilePath, bool IsGlobal, string Namespace);
+
+    // An unqualified reference to a type, or an attribute, named like a shortcut, as
+    // written: `XmlAttribute`, or `Xml` in an attribute.
+    readonly record struct Reference(string FilePath, string Name, string Written, bool InAttribute, string DisplayPath, int Line);
+
+    // An attribute named like a shortcut, located by where it starts in its file.
+    readonly record struct ShortcutUse(string FilePath, string Name, string Written, bool Unqualified, int Start, string DisplayPath, int Line);
+
+    // A shortcut left out, the type it would clash with, the error generating it would
+    // cause, and the first reference that would break.
+    sealed record Clash(string Name, string Written, string TypeName, string Code, string FilePath, string DisplayPath, int Line);
+
+    enum Found
+    {
+        None,
+        Type,
+        Attribute
+    }
+
+    // What code in this compilation can name under the metadata name, as IsVisible
+    // decides it. Attribute is an attribute class that can be applied: not abstract.
+    static Found FindVisible(Compilation compilation, string metadataName, INamedTypeSymbol? attributeType)
+    {
+        var result = Found.None;
+        foreach (var type in compilation.GetTypesByMetadataName(metadataName))
+        {
+            if (!IsVisible(compilation, type))
+            {
+                continue;
+            }
+
+            if (!type.IsAbstract &&
+                DerivesFrom(type, attributeType))
+            {
+                return Found.Attribute;
+            }
+
+            result = Found.Type;
+        }
+
+        return result;
+    }
+
+    static bool DerivesFrom(INamedTypeSymbol type, INamedTypeSymbol? baseType)
+    {
+        if (baseType is null)
+        {
+            return false;
+        }
+
+        for (var current = type.BaseType; current is not null; current = current.BaseType)
+        {
+            if (SymbolEqualityComparer.Default.Equals(current, baseType))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Whether code in this compilation can name the type: declared here, or reachable
+    // in a reference. A referenced copy marked [Embedded] binds nowhere, so it is not.
+    static bool IsVisible(Compilation compilation, INamedTypeSymbol type)
+    {
+        if (SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly))
+        {
+            return true;
+        }
+
+        return compilation.IsSymbolAccessibleWithin(type, compilation.Assembly) &&
+               !IsEmbedded(type);
     }
 
     // Whether a referenced assembly exposes the type to this one: public, or internal

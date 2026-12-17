@@ -756,12 +756,12 @@ public class AddStringSyntaxCodeFixProviderTests
                 sealed class RegexAttribute : System.Attribute;
             }
 
-            public class Target
+            class Target
             {
                 public void Consume([StringSyntaxAttributeAnalyzer.Regex] string value) { }
             }
 
-            public class Holder
+            class Holder
             {
                 public string Value { get; set; }
 
@@ -786,12 +786,12 @@ public class AddStringSyntaxCodeFixProviderTests
                 sealed class RegexAttribute : System.Attribute;
             }
 
-            public class Target
+            class Target
             {
                 public static void Consume(string value) { }
             }
 
-            public class Holder
+            class Holder
             {
                 [StringSyntaxAttributeAnalyzer.Regex]
                 public string Pattern { get; set; }
@@ -816,7 +816,7 @@ public class AddStringSyntaxCodeFixProviderTests
                 sealed class HtmlAttribute : System.Attribute;
             }
 
-            public class Holder
+            class Holder
             {
                 [StringSyntax("Html")]
                 public string Body { get; set; } = "";
@@ -921,7 +921,7 @@ public class AddStringSyntaxCodeFixProviderTests
                 sealed class HtmlAttribute : System.Attribute;
             }
 
-            public class Holder
+            class Holder
             {
                 [StringSyntax("Html")]
                 public string Body { get; set; } = "";
@@ -946,7 +946,7 @@ public class AddStringSyntaxCodeFixProviderTests
                 sealed class AnyAttribute : System.Attribute;
             }
 
-            public class Holder
+            class Holder
             {
                 [StringSyntax("*")]
                 public string Anything { get; set; } = "";
@@ -1024,12 +1024,12 @@ public class AddStringSyntaxCodeFixProviderTests
                 sealed class HtmlAttribute : System.Attribute;
             }
 
-            public class Target
+            class Target
             {
                 public void Consume([StringSyntax("html")] string value) { }
             }
 
-            public class Holder
+            class Holder
             {
                 public string Value { get; set; }
 
@@ -1060,7 +1060,7 @@ public class AddStringSyntaxCodeFixProviderTests
                 sealed class HtmlAttribute : System.Attribute;
             }
 
-            public class Holder
+            class Holder
             {
                 [StringSyntax("html")]
                 public string Body { get; set; } = "";
@@ -1331,6 +1331,318 @@ public class AddStringSyntaxCodeFixProviderTests
             });
 
         await Contains(fixedSource, "public void Load([Syntax(Syntax.Json)] string json) { }");
+    }
+
+    [Test]
+    public async Task SSA002_OnExposedMember_AddsStringSyntax_EvenWithShortcuts()
+    {
+        // A shortcut on a public member is read by this analyzer alone, so the fix
+        // writes the long form there, as the message says.
+        var source =
+            """
+            public class Target
+            {
+                public void Consume([StringSyntax("Regex")] string value) { }
+            }
+
+            public class Holder
+            {
+                public string Value { get; set; }
+
+                public void Use(Target target) => target.Consume(Value);
+            }
+            """;
+
+        var fixedSource = await CodeFixVerify.Apply(
+            source,
+            new()
+            {
+                DiagnosticId = "SSA002",
+                EmitShortcutAttributes = true
+            });
+
+        await Contains(fixedSource, "[Syntax(Syntax.Regex)]");
+        await Assert.That(fixedSource.Contains("[Regex]")).IsFalse();
+    }
+
+    [Test]
+    public async Task SSA003_OnExposedParameter_AddsStringSyntax_EvenWithShortcuts()
+    {
+        var source =
+            """
+            public class Target
+            {
+                public static void Consume(string value) { }
+            }
+
+            class Holder
+            {
+                [StringSyntax("Regex")]
+                public string Pattern { get; set; }
+
+                public void Use() => Target.Consume(Pattern);
+            }
+            """;
+
+        var fixedSource = await CodeFixVerify.Apply(
+            source,
+            new()
+            {
+                DiagnosticId = "SSA003",
+                EmitShortcutAttributes = true
+            });
+
+        await Contains(fixedSource, "Consume([Syntax(Syntax.Regex)] string value)");
+    }
+
+    [Test]
+    public async Task SSA009_OnExposedProperty_AddsStringSyntax_EvenWithShortcuts()
+    {
+        // The getter returns an annotated field, so SSA009 asks for the annotation on the
+        // property. On a public one a shortcut would reach no other assembly's tools.
+        var source =
+            """
+            public class Holder
+            {
+                [StringSyntax("Json")]
+                string payload = "";
+
+                public string Payload => payload;
+            }
+            """;
+
+        var fixedSource = await CodeFixVerify.Apply(
+            source,
+            new()
+            {
+                DiagnosticId = "SSA009",
+                EmitShortcutAttributes = true
+            });
+
+        await Contains(
+            fixedSource,
+            """
+                [Syntax(Syntax.Json)]
+                public string Payload => payload;
+            """);
+    }
+
+    [Test]
+    public async Task SSA009_OnInternalProperty_AddsShortcut()
+    {
+        var source =
+            """
+            public class Holder
+            {
+                [StringSyntax("Json")]
+                string payload = "";
+
+                internal string Payload => payload;
+            }
+            """;
+
+        var fixedSource = await CodeFixVerify.Apply(
+            source,
+            new()
+            {
+                DiagnosticId = "SSA009",
+                EmitShortcutAttributes = true
+            });
+
+        await Contains(
+            fixedSource,
+            """
+                [Json]
+                internal string Payload => payload;
+            """);
+    }
+
+    [Test]
+    public async Task SSA002_OnPublicMember_NoPublicApi_AddsShortcut()
+    {
+        // Where nothing compiles against the assembly no member is exposed, so a public
+        // one gets the shortcut like an internal one.
+        var source =
+            """
+            public class Target
+            {
+                public void Consume([StringSyntax("Regex")] string value) { }
+            }
+
+            public class Holder
+            {
+                public string Value { get; set; }
+
+                public void Use(Target target) => target.Consume(Value);
+            }
+            """;
+
+        var fixedSource = await CodeFixVerify.Apply(
+            source,
+            new()
+            {
+                DiagnosticId = "SSA002",
+                EmitShortcutAttributes = true,
+                ConfigOptions = new()
+                {
+                    ["build_property.StringSyntaxAnalyzer_PublicApi"] = "false"
+                }
+            });
+
+        await Contains(
+            fixedSource,
+            """
+                [Regex]
+                public string Value { get; set; }
+            """);
+    }
+
+    [Test]
+    public async Task SSA002_ShortcutAndLongForm_ShareEquivalenceKey()
+    {
+        // Fix All applies, to every diagnostic, the action whose key matches the one it
+        // started from. An internal member gets the shortcut and a public one the long
+        // form, so with different keys Fix All would skip one of the two kinds.
+        var exposed = await CodeFixVerify.Actions<AddStringSyntaxCodeFixProvider>(
+            """
+            public class Target
+            {
+                public void Consume([StringSyntax("Regex")] string value) { }
+            }
+
+            public class Holder
+            {
+                public string Value { get; set; }
+
+                public void Use(Target target) => target.Consume(Value);
+            }
+            """,
+            new()
+            {
+                DiagnosticId = "SSA002",
+                EmitShortcutAttributes = true
+            });
+        var hidden = await CodeFixVerify.Actions<AddStringSyntaxCodeFixProvider>(
+            """
+            public class Target
+            {
+                public void Consume([StringSyntax("Regex")] string value) { }
+            }
+
+            public class Holder
+            {
+                internal string Value { get; set; }
+
+                public void Use(Target target) => target.Consume(Value);
+            }
+            """,
+            new()
+            {
+                DiagnosticId = "SSA002",
+                EmitShortcutAttributes = true
+            });
+
+        await Assert.That(hidden.Single().Title.Contains("[Regex]")).IsTrue();
+        await Assert.That(exposed.Single().Title.Contains("[Regex]")).IsFalse();
+        await Assert.That(exposed.Single().EquivalenceKey).IsEqualTo(hidden.Single().EquivalenceKey);
+    }
+
+    // System.Text.Json.Serialization's abstract JsonAttribute makes `[Json]` ambiguous in
+    // this file (CS0104), so the fix writes the long form, which binds whatever the file
+    // imports.
+    [Test]
+    public async Task SSA002_ShortcutAmbiguousInFile_AddsStringSyntax()
+    {
+        var source =
+            """
+            using System.Text.Json.Serialization;
+
+            public class Target
+            {
+                public void Consume([StringSyntax("Json")] string value) { }
+            }
+
+            class Dto
+            {
+                [JsonPropertyName("payload")]
+                internal string Payload { get; set; }
+
+                public void Use(Target target) => target.Consume(Payload);
+            }
+            """;
+
+        var fixedSource = await CodeFixVerify.Apply(
+            source,
+            new()
+            {
+                DiagnosticId = "SSA002",
+                EmitShortcutAttributes = true
+            });
+
+        await Contains(
+            fixedSource,
+            """
+                [JsonPropertyName("payload")]
+                [Syntax(Syntax.Json)]
+                internal string Payload { get; set; }
+            """);
+    }
+
+    [Test]
+    public async Task SSA012_ReplacesShortcutWithStringSyntax()
+    {
+        var source =
+            """
+            using System.Text.Json.Serialization;
+
+            class Dto
+            {
+                [Json, JsonPropertyName("payload")]
+                public string Payload { get; set; } = "";
+            }
+            """;
+
+        var fixedSource = await CodeFixVerify.Apply(
+            source,
+            new()
+            {
+                DiagnosticId = "SSA012",
+                EmitShortcutAttributes = true
+            });
+
+        await Contains(fixedSource, """[Syntax(Syntax.Json), JsonPropertyName("payload")]""");
+    }
+
+    // [StringSyntax] cannot target a return, so `[return: Json]` becomes the method's
+    // own [ReturnSyntax].
+    [Test]
+    public async Task SSA012_ReturnTarget_ReplacesShortcutWithReturnSyntax()
+    {
+        var source =
+            """
+            using System.Text.Json.Serialization;
+
+            class Dto
+            {
+                [return: Json]
+                public string Build() => "{}";
+            }
+            """;
+
+        var fixedSource = await CodeFixVerify.Apply(
+            source,
+            new()
+            {
+                DiagnosticId = "SSA012",
+                EmitShortcutAttributes = true
+            });
+
+        await Contains(
+            fixedSource,
+            """
+                [ReturnSyntax(Syntax.Json)]
+                public string Build() => "{}";
+            """);
     }
 
     static Task<string> ApplyFix(string source, string? diagnosticId = null) =>
