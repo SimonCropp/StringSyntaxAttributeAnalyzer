@@ -114,6 +114,7 @@ public class SyntaxConstantsGeneratorTests
 
         await Assert.That(runResult.GeneratedTrees.Any(_ => _.FilePath.EndsWith("Syntax.Globals.g.cs"))).IsTrue();
     }
+
     // Guards against adding a new constant to the generator's Syntax class and
     // forgetting to mirror it in KnownSyntaxConstants — the codefix would silently
     // degrade to emitting a string literal instead of `Syntax.<name>`.
@@ -293,6 +294,317 @@ public class SyntaxConstantsGeneratorTests
             .Single(_ => _.FilePath.EndsWith("Syntax.Shortcuts.g.cs"))
             .ToString();
         await Assert.That(shortcuts.Contains("sealed class XmlAttribute")).IsTrue();
+        await Assert.That(Problems(updated)).IsEqualTo("");
+    }
+
+    [Test]
+    public async Task Shortcuts_KeepName_WhenTheImportedTypeIsNeverNamed()
+    {
+        // System.Text.Json.Serialization holds JsonAttribute, the base class of its
+        // attributes. Importing it for [JsonPropertyName] names no JsonAttribute, so
+        // nothing becomes ambiguous and [Json] stays for the rest of the project.
+        var (updated, generatorDiagnostics, shortcuts) = RunFiles(
+        [
+            ("Dto.cs",
+                """
+                using System.Text.Json.Serialization;
+
+                public class Dto
+                {
+                    [JsonPropertyName("body")]
+                    public string Body { get; set; } = "";
+                }
+                """),
+            ("Holder.cs",
+                """
+                class Holder
+                {
+                    [Json]
+                    internal string Payload { get; set; } = "";
+                }
+                """)
+        ]);
+
+        await Assert.That(shortcuts.Contains("sealed class JsonAttribute")).IsTrue();
+        await Assert.That(generatorDiagnostics.Length).IsEqualTo(0);
+        await Assert.That(Problems(updated)).IsEqualTo("");
+    }
+
+    // A using inside a namespace is searched before the compilation-unit usings, the
+    // generated global one included, so System.Xml.XmlAttribute wins there outright.
+    [Test]
+    [Arguments(
+        """
+        namespace App
+        {
+            using System.Xml;
+
+            public class Wrapper
+            {
+                public XmlAttribute Attribute { get; set; }
+            }
+        }
+        """)]
+    [Arguments(
+        """
+        namespace App;
+
+        using System.Xml;
+
+        public class Wrapper
+        {
+            public XmlAttribute Attribute { get; set; }
+        }
+        """)]
+    public async Task Shortcuts_KeepName_WhenTheImportIsInsideANamespace(string wrapper)
+    {
+        var (updated, _, shortcuts) = RunFiles(
+        [
+            ("Wrapper.cs", wrapper),
+            ("Holder.cs",
+                """
+                class Holder
+                {
+                    [Xml]
+                    internal string Body { get; set; } = "";
+                }
+                """)
+        ]);
+
+        await Assert.That(shortcuts.Contains("sealed class XmlAttribute")).IsTrue();
+        await Assert.That(Problems(updated)).IsEqualTo("");
+    }
+
+    // Without the generated global usings nothing imports the shortcut namespace
+    // alongside System.Xml, so a qualified [Xml] keeps working.
+    [Test]
+    public async Task Shortcuts_KeepName_WhenTheShortcutNamespaceIsNotImported()
+    {
+        var (updated, _, shortcuts) = RunFiles(
+            [
+                ("Wrapper.cs",
+                    """
+                    using System.Xml;
+
+                    public class Wrapper
+                    {
+                        public XmlAttribute Attribute { get; set; }
+
+                        [StringSyntaxAttributeAnalyzer.Xml]
+                        internal string Body { get; set; } = "";
+                    }
+                    """)
+            ],
+            globalUsings: false);
+
+        await Assert.That(shortcuts.Contains("sealed class XmlAttribute")).IsTrue();
+        await Assert.That(Problems(updated)).IsEqualTo("");
+    }
+
+    [Test]
+    public async Task Shortcuts_SkipName_WhenAFileImportsTheShortcutNamespaceItself()
+    {
+        var (updated, _, shortcuts) = RunFiles(
+            [
+                ("Wrapper.cs",
+                    """
+                    using System.Xml;
+                    using StringSyntaxAttributeAnalyzer;
+
+                    public class Wrapper
+                    {
+                        public XmlAttribute Attribute { get; set; }
+                    }
+                    """)
+            ],
+            globalUsings: false);
+
+        await Assert.That(shortcuts.Contains("sealed class XmlAttribute")).IsFalse();
+        await Assert.That(Problems(updated)).IsEqualTo("");
+    }
+
+    [Test]
+    public async Task Shortcuts_SkipName_ForAnImportWrittenWithTrivia()
+    {
+        var (updated, _, shortcuts) = RunFiles(
+        [
+            ("Wrapper.cs",
+                """
+                using System . /* nodes */ Xml;
+
+                public class Wrapper
+                {
+                    public XmlAttribute Attribute { get; set; }
+                }
+                """)
+        ]);
+
+        await Assert.That(shortcuts.Contains("sealed class XmlAttribute")).IsFalse();
+        await Assert.That(Problems(updated)).IsEqualTo("");
+    }
+
+    [Test]
+    public async Task Shortcuts_SkipName_ForAnExternAliasImport()
+    {
+        var markup = Library(
+            "Markup",
+            """
+            namespace Markup
+            {
+                public class XmlAttribute
+                {
+                }
+            }
+            """);
+
+        var (updated, _, shortcuts) = RunFiles(
+            [
+                ("Wrapper.cs",
+                    """
+                    extern alias markup;
+
+                    using markup::Markup;
+
+                    public class Wrapper
+                    {
+                        public XmlAttribute Attribute { get; set; }
+                    }
+                    """)
+            ],
+            references: [markup.WithAliases(["markup"])]);
+
+        await Assert.That(shortcuts.Contains("sealed class XmlAttribute")).IsFalse();
+        await Assert.That(Problems(updated)).IsEqualTo("");
+    }
+
+    // The upstream skips [Html], because its own code names Markup.HtmlAttribute, and
+    // exposes every other shortcut. Checking for an upstream's shortcuts through
+    // HtmlAttribute alone found none, so this project generated a second copy of each
+    // and every use reported CS0436.
+    [Test]
+    public async Task Shortcuts_FromAnUpstream_AreCheckedPerName()
+    {
+        var upstream = Library(
+            "Clashing",
+            """
+            using Markup;
+
+            [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Downstream")]
+
+            namespace Markup
+            {
+                public class HtmlAttribute
+                {
+                }
+            }
+
+            namespace Clashing
+            {
+                public static class Api
+                {
+                    public static HtmlAttribute Node = new HtmlAttribute();
+
+                    [Json]
+                    internal static string Shortcut = "{}";
+                }
+            }
+            """,
+            shortcuts: true);
+
+        var (updated, generated) = RunDownstream(
+            """
+            class Consumer
+            {
+                [Json]
+                public string Body { get; set; } = "";
+
+                [Html]
+                public string Page { get; set; } = "";
+            }
+            """,
+            embed: false,
+            upstream);
+
+        var shortcuts = updated.SyntaxTrees
+            .Single(_ => _.FilePath.EndsWith("Syntax.Shortcuts.g.cs"))
+            .ToString();
+        await Assert.That(generated.Contains("Syntax.Shortcuts.g.cs")).IsTrue();
+        await Assert.That(shortcuts.Contains("sealed class HtmlAttribute")).IsTrue();
+        await Assert.That(shortcuts.Contains("sealed class JsonAttribute")).IsFalse();
+        await Assert.That(Problems(updated)).IsEqualTo("");
+    }
+
+    [Test]
+    public async Task ClashingShortcut_ReportedWhereItIsApplied()
+    {
+        var (updated, generatorDiagnostics, _) = RunFiles(
+        [
+            ("Wrapper.cs",
+                """
+                using System.Xml;
+
+                public class Wrapper
+                {
+                    public XmlAttribute Attribute { get; set; }
+                }
+                """),
+            ("Holder.cs",
+                """
+                class Holder
+                {
+                    [Xml]
+                    internal string Body { get; set; } = "";
+
+                    [Json]
+                    internal string Payload { get; set; } = "";
+                }
+                """)
+        ]);
+
+        var diagnostic = generatorDiagnostics.Single();
+        await Assert.That(diagnostic.Id).IsEqualTo("SSA011");
+        await Assert.That(diagnostic.Location.SourceTree!.FilePath).IsEqualTo("Holder.cs");
+        await Assert.That(diagnostic.Location.GetLineSpan().StartLinePosition.Line).IsEqualTo(2);
+        var errors = updated
+            .GetDiagnostics()
+            .Where(_ => _.Severity == DiagnosticSeverity.Error)
+            .Select(_ => _.Id)
+            .Distinct();
+        await Assert.That(string.Join(",", errors)).IsEqualTo("CS0246");
+    }
+
+    // The project's own Lib.XmlAttribute keeps [Xml] out, and [Xml] binds to it, so it
+    // was never a use of the shortcut.
+    [Test]
+    public async Task ClashingShortcut_NotReported_WhenTheNameBindsElsewhere()
+    {
+        var (updated, generatorDiagnostics, shortcuts) = RunFiles(
+        [
+            ("Lib.cs",
+                """
+                namespace Lib
+                {
+                    public class XmlAttribute : System.Attribute
+                    {
+                    }
+                }
+                """),
+            ("Holder.cs",
+                """
+                using Lib;
+
+                class Holder
+                {
+                    [Xml]
+                    internal string Body { get; set; } = "";
+
+                    internal System.Type Type = typeof(XmlAttribute);
+                }
+                """)
+        ]);
+
+        await Assert.That(shortcuts.Contains("sealed class XmlAttribute")).IsFalse();
+        await Assert.That(generatorDiagnostics.Length).IsEqualTo(0);
         await Assert.That(Problems(updated)).IsEqualTo("");
     }
 
@@ -651,6 +963,55 @@ public class SyntaxConstantsGeneratorTests
             .Select(_ => Path.GetFileName(_.FilePath))
             .ToArray();
         return (updated, generated);
+    }
+
+    // Shortcuts on, one tree per file, so imports are per file and diagnostics have paths.
+    static (Compilation Updated, ImmutableArray<Diagnostic> GeneratorDiagnostics, string Shortcuts) RunFiles(
+        (string Path, string Source)[] files,
+        bool globalUsings = true,
+        MetadataReference[]? references = null)
+    {
+        var compilation = CSharpCompilation.Create(
+            "Downstream",
+            files.Select(_ => CSharpSyntaxTree.ParseText(_.Source, path: _.Path)),
+            [.. TrustedPlatformReferences.All, .. references ?? []],
+            new(OutputKind.DynamicallyLinkedLibrary));
+        var driver = CSharpGeneratorDriver.Create(
+            generators: [new SyntaxConstantsGenerator().AsSourceGenerator()],
+            additionalTexts: [],
+            parseOptions: null,
+            optionsProvider: new OptOutOptionsProvider(
+                emitGlobalUsingsValue: globalUsings ? null : "false",
+                emitShortcutAttributesValue: "true"));
+        driver.RunGeneratorsAndUpdateCompilation(compilation, out var updated, out var generatorDiagnostics);
+        var shortcuts = updated.SyntaxTrees
+            .SingleOrDefault(_ => _.FilePath.EndsWith("Syntax.Shortcuts.g.cs"))?
+            .ToString() ?? "";
+        return (updated, generatorDiagnostics, shortcuts);
+    }
+
+    // A library compiled on its own, with this generator's shortcuts if asked for, and
+    // [Embedded] off so that what it exposes through InternalsVisibleTo stays visible.
+    static MetadataReference Library(string name, string source, bool shortcuts = false)
+    {
+        Compilation compilation = CSharpCompilation.Create(
+            name,
+            [CSharpSyntaxTree.ParseText(source)],
+            TrustedPlatformReferences.All,
+            new(OutputKind.DynamicallyLinkedLibrary));
+        if (shortcuts)
+        {
+            WithShortcuts(embed: false).RunGeneratorsAndUpdateCompilation(compilation, out compilation, out _);
+        }
+
+        using var stream = new MemoryStream();
+        var emit = compilation.Emit(stream);
+        if (!emit.Success)
+        {
+            throw new($"{name} failed to compile:\n{string.Join('\n', emit.Diagnostics)}");
+        }
+
+        return MetadataReference.CreateFromImage(stream.ToArray());
     }
 
     static GeneratorDriver WithShortcuts(bool embed) =>

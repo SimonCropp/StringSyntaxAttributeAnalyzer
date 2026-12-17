@@ -2194,6 +2194,81 @@ public class MismatchAnalyzerTests
     }
 
     [Test]
+    public async Task SSA005_BareSideExposed_CarriesExposedProperty()
+    {
+        var source =
+            """
+            public class Holder
+            {
+                [StringSyntax("Regex")]
+                public string Pattern { get; set; } = "";
+
+                public string Exposed { get; set; } = "";
+                internal string Hidden { get; set; } = "";
+
+                public bool Same() => Pattern == Exposed || Pattern == Hidden;
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source);
+
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA005", "SSA005"]);
+        var exposed = diagnostics.Single(_ => _.GetMessage().Contains("'Holder.Exposed'"));
+        var hidden = diagnostics.Single(_ => _.GetMessage().Contains("'Holder.Hidden'"));
+        await Assert.That(exposed.Properties["Exposed"]).IsEqualTo("true");
+        await Assert.That(hidden.Properties.ContainsKey("Exposed")).IsFalse();
+    }
+
+    [Test]
+    public async Task SSA009_ExposedProperty_CarriesExposedProperty()
+    {
+        // A property's SSA009 fix writes a shortcut where one is available, so the
+        // analyzer marks the public one the same way as the flow rules' fix sites.
+        var source =
+            """
+            public class Holder
+            {
+                [StringSyntax("Json")]
+                string payload = "";
+
+                public string Exposed => payload;
+                internal string Hidden => payload;
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source);
+
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA009", "SSA009"]);
+        var exposed = diagnostics.Single(_ => _.GetMessage().Contains("'Holder.Exposed'"));
+        var hidden = diagnostics.Single(_ => _.GetMessage().Contains("'Holder.Hidden'"));
+        await Assert.That(exposed.Properties["Exposed"]).IsEqualTo("true");
+        await Assert.That(hidden.Properties.ContainsKey("Exposed")).IsFalse();
+    }
+
+    [Test]
+    [Arguments("build_property.StringSyntaxAnalyzer_PublicApi = false")]
+    [Arguments("build_property.IsTestProject = true")]
+    public async Task ShortcutAttribute_OptedIn_StringSyntaxOnPublicMember_NothingCompilesAgainst_ReportsSSA007(string editorConfig)
+    {
+        // Where nothing compiles against the assembly no member is exposed, so a public
+        // one is offered the shortcut like an internal one.
+        var source =
+            """
+            public class Holder
+            {
+                [StringSyntax("Html")]
+                public string Body { get; set; } = "";
+
+                public void Load([StringSyntax("Regex")] string pattern) { }
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, editorConfig, emitShortcutAttributes: true);
+
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA007", "SSA007"]);
+    }
+
+    [Test]
     public async Task ShortcutAttribute_OnPublicMember_MatchesNameConvention_NoSSA008OrSSA010()
     {
         // A shortcut is an annotation, so SSA010 has nothing to ask for.

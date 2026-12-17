@@ -114,7 +114,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             // functions get bucketed separately by ResolveContainingMethod
             // since Roslyn doesn't fire a separate block callback for them;
             // property getters fire as their own block with MethodKind.PropertyGet.
-            start.RegisterOperationBlockAction(_ => AnalyzeBlockForMissingReturnAnnotation(_, linqFlow));
+            start.RegisterOperationBlockAction(_ => AnalyzeBlockForMissingReturnAnnotation(_, publicApi, linqFlow));
         });
     }
 
@@ -740,6 +740,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
     //     tagged return.
     static void AnalyzeBlockForMissingReturnAnnotation(
         OperationBlockAnalysisContext blockContext,
+        PublicApiOption publicApi,
         LinqFlow linqFlow)
     {
         if (blockContext.OwningSymbol is not IMethodSymbol owner)
@@ -830,7 +831,7 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            ReportMissingReturnAnnotation(blockContext, acc.Host, value);
+            ReportMissingReturnAnnotation(blockContext, acc.Host, value, publicApi);
         }
     }
 
@@ -929,7 +930,8 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
     static void ReportMissingReturnAnnotation(
         OperationBlockAnalysisContext context,
         ISymbol symbol,
-        string value)
+        string value,
+        PublicApiOption publicApi)
     {
         var declRef = symbol.DeclaringSyntaxReferences.FirstOrDefault();
         if (declRef is null)
@@ -950,12 +952,15 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             return;
         }
 
+        // A property's fix would otherwise write a shortcut, which callers in other
+        // assemblies cannot read. A method's fix never does, but the flag costs nothing.
         Rules.ReportMissingReturnAnnotation(
             context,
             identifierLocation,
             declSyntax.GetLocation(),
             symbol,
-            value);
+            value,
+            publicApi.Exposes(symbol));
     }
 
     static void AnalyzeBinaryOperator(

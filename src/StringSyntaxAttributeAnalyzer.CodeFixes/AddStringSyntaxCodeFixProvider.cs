@@ -238,11 +238,14 @@ public class AddStringSyntaxCodeFixProvider : CodeFixProvider
         bool useShortcut = false)
     {
         var description = host is null ? "declaration" : HostDescription.Describe(host);
+        // The shortcut shares the long form's key. Which one a declaration gets depends on
+        // whether other assemblies see it, so Fix All started from either form writes
+        // the right one on each declaration instead of skipping the other kind.
         if (useShortcut)
         {
             return (
                 $"Add [{value}] to {description}",
-                $"AddShortcut:{value}");
+                $"AddSyntax:{value}");
         }
 
         var argument = FormatArgument(value, generatedUsings);

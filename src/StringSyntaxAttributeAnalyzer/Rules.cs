@@ -10,6 +10,7 @@
 // Roslyn's analysis contexts share no common interface, so each Report method is typed
 // to the context its rule is registered against. SSA008 is registered twice and carries
 // an overload per context.
+
 static class Rules
 {
     // AddStringSyntaxCodeFixProvider duplicates this literal rather than referencing it:
@@ -135,6 +136,18 @@ static class Rules
         description: "Name conventions are opted in, so this analyzer reads the syntax from the name. Callers in other assemblies do not get it that way: an IDE highlighting a literal at a call site, and every other analyzer, read [StringSyntax] and nothing else. Annotate the declaration; SSA008 never reports that annotation as redundant on a member other assemblies can see. Apply mechanically with: dotnet format analyzers --diagnostics SSA010.",
         helpLinkUri: helpRoot + "SSA010.md");
 
+    // Raised by SyntaxConstantsGenerator, not the analyzer: the generator is what decides
+    // to leave a shortcut out.
+    static DiagnosticDescriptor clashingShortcut = new(
+        id: "SSA011",
+        title: "Shortcut attribute is not generated because its name clashes with an imported type",
+        messageFormat: "[{0}] is not generated in this project: {1}{2} refers to {3}, and a generated {1} would make it ambiguous (CS0104). Fix: write {4} here, or write {3} in full there and at every other unqualified use.",
+        category: "StringSyntaxAttribute.Usage",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: "Shortcut attributes reach every file through the generated global using. Where a file also imports a namespace with a type of the same name, such as System.Xml.XmlAttribute, and names that type unqualified, generating the shortcut would make the name ambiguous, so the generator leaves that shortcut out. Its uses then fail with CS0246; this warning says why. Write the long form, or qualify the other type where it is named so the shortcut is generated again.",
+        helpLinkUri: helpRoot + "SSA011.md");
+
     public static readonly ImmutableArray<DiagnosticDescriptor> All =
     [
         formatMismatch,
@@ -146,7 +159,8 @@ static class Rules
         redundantStringSyntax,
         redundantByConvention,
         missingReturnAnnotation,
-        taggedOnlyByName
+        taggedOnlyByName,
+        clashingShortcut
     ];
 
     // SSA001. No codefix — picking which side is wrong requires judgement, so there is
@@ -329,12 +343,13 @@ static class Rules
         Location identifierLocation,
         Location declarationLocation,
         ISymbol symbol,
-        string value) =>
+        string value,
+        bool symbolExposed) =>
         context.ReportDiagnostic(Diagnostic.Create(
             missingReturnAnnotation,
             identifierLocation,
             additionalLocations: [declarationLocation],
-            properties: ImmutableDictionary<string, string?>.Empty.Add(ValueKey, value),
+            properties: FixProperties(value, symbolExposed),
             messageArgs:
             [
                 DescribeSymbol(symbol),
@@ -370,6 +385,39 @@ static class Rules
                 FormatAttribute([value], symbol),
                 Site(location, symbol)
             ]));
+    }
+
+    // SSA011. Created rather than reported: a generator reports through its own context.
+    // `site` comes from ReferenceSite. The fix names the long form, which works whatever
+    // the project imports.
+    public static Diagnostic CreateClashingShortcut(
+        Location location,
+        string name,
+        string clashingType,
+        string site) =>
+        Diagnostic.Create(
+            clashingShortcut,
+            location,
+            messageArgs:
+            [
+                name,
+                $"{name}Attribute",
+                site,
+                clashingType,
+                FormatAttribute([SyntaxAttributeExtensions.ShortcutValue(name)], null)
+            ]);
+
+    // Where the reference that kept a shortcut out is, in Site's form: ` (line 12)` in
+    // the file of the use being reported, ` (D:\src\Holder.cs:12)` elsewhere.
+    public static string ReferenceSite(string useFile, string referenceFile, string referencePath, int line)
+    {
+        if (useFile == referenceFile ||
+            string.IsNullOrEmpty(referencePath))
+        {
+            return $" (line {line})";
+        }
+
+        return $" ({referencePath}:{line})";
     }
 
     // Shared shape for SSA002/SSA003: the diagnostic carries the values to apply plus

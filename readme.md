@@ -31,8 +31,9 @@ Each rule has its own page with the message anatomy, every fix option, and the c
 | [SSA008](docs/SSA008.md) | Warning  | Yes      | Annotation is redundant — the name already matches a known convention (opt-in) |
 | [SSA009](docs/SSA009.md) | Warning  | Yes      | Member returns an annotated value but has no return annotation     |
 | [SSA010](docs/SSA010.md) | Warning  | Yes      | Member visible to other assemblies is tagged only by its name (opt-in) |
+| [SSA011](docs/SSA011.md) | Warning  | —        | Shortcut attribute is not generated because its name clashes with an imported type (opt-in) |
 
-SSA002, SSA003, and SSA005 ship a code fix that adds `[StringSyntax("<value>")]` to the declaration that lacks one. SSA006 rewrites the attribute in place, SSA007 swaps it for the shortcut form, SSA008 removes the redundant attribute or `//language=` comment, SSA009 annotates the return, and SSA010 adds `[StringSyntax]` to a public member that a name convention alone tags. SSA001 and SSA004 have no fix because both sides already have attributes and picking which side is wrong requires human judgement.
+SSA002, SSA003, and SSA005 ship a code fix that adds `[StringSyntax("<value>")]` to the declaration that lacks one. SSA006 rewrites the attribute in place, SSA007 swaps it for the shortcut form, SSA008 removes the redundant attribute or `//language=` comment, SSA009 annotates the return, and SSA010 adds `[StringSyntax]` to a public member that a name convention alone tags. SSA001 and SSA004 have no fix because both sides already have attributes and picking which side is wrong requires human judgement. SSA011 has no fix either: it says why a shortcut attribute is missing, and of its two ways out, the long form or qualifying the other type, only the project can pick.
 
 
 ### Reading a diagnostic
@@ -61,7 +62,7 @@ SSA001 and SSA004 are left out on purpose: each has two competing fixes (re-anno
 The messages and the per-rule pages are written so an agent reading a build log can act without further context. The failure mode to guard against is an agent making a warning disappear rather than fixing the bug it reports: suppressing with `#pragma`, deleting the annotation from the annotated side, or widening the target to `[UnionSyntax]` or `[StringSyntax("*")]`. The block below is ready to paste into a consumer repository's `AGENTS.md` or `CLAUDE.md` to head that off:
 
 ```md
-## StringSyntaxAttributeAnalyzer (SSA001–SSA010)
+## StringSyntaxAttributeAnalyzer (SSA001–SSA011)
 
 This project uses StringSyntaxAttributeAnalyzer to stop strings of one syntax
 (regex, JSON, HTML, SQL, ...) from flowing into slots that expect another.
@@ -90,6 +91,8 @@ https://github.com/SimonCropp/StringSyntaxAttributeAnalyzer/blob/main/docs/<ID>.
 - SSA009 (unannotated return): annotate the return.
 - SSA010 (public member tagged only by its name): add the attribute from the
   `Fix:` clause. Do not rename the member to get rid of the warning.
+- SSA011 (shortcut not generated): write the attribute from the `Fix:` clause
+  in place of the shortcut, or qualify the other type where the message says.
 
 Apply the mechanical fixes without an IDE:
 
@@ -177,7 +180,7 @@ This feature is **opt-in**:
 </PropertyGroup>
 ```
 
-When enabled, the generator emits `Syntax.Shortcuts.g.cs` with one `internal sealed class <Name>Attribute : System.Attribute` per known constant in the `StringSyntaxAttributeAnalyzer` namespace. Their `AttributeUsage` covers `Field | Parameter | Property | ReturnValue`, so `[return: Json]` on a method is legal and is read by the analyzer as the equivalent of `[ReturnSyntax(Syntax.Json)]`. The SSA002/SSA003/SSA005 codefixes also switch over: instead of offering `[Syntax(Syntax.Html)]`, they offer `[Html]`. A dedicated **SSA007** warning flags existing `[StringSyntax("Html")]` / `[StringSyntax(Syntax.Html)]` / `[ReturnSyntax(Syntax.Json)]` attributes and offers a one-click "Replace with `[Html]`" (or "Replace with `[return: Json]`" for methods) fix — so a whole codebase can be migrated in a single apply-all. Usage is then:
+When enabled, the generator emits `Syntax.Shortcuts.g.cs` with one `internal sealed class <Name>Attribute : System.Attribute` per known constant in the `StringSyntaxAttributeAnalyzer` namespace. Their `AttributeUsage` covers `Field | Parameter | Property | ReturnValue`, so `[return: Json]` on a method is legal and is read by the analyzer as the equivalent of `[ReturnSyntax(Syntax.Json)]`. The SSA002/SSA003/SSA005 codefixes, and SSA009's on a property, also switch over: instead of offering `[Syntax(Syntax.Html)]`, they offer `[Html]`. A dedicated **SSA007** warning flags existing `[StringSyntax("Html")]` / `[StringSyntax(Syntax.Html)]` / `[ReturnSyntax(Syntax.Json)]` attributes and offers a one-click "Replace with `[Html]`" (or "Replace with `[return: Json]`" for methods) fix — so a whole codebase can be migrated in a single apply-all. Usage is then:
 
 ```csharp
 public class Messages
@@ -199,9 +202,9 @@ These shortcut attributes are **recognized only by this analyzer**. They are ind
 1. **Other tools see nothing.** The BCL, Roslyn's built-in string-syntax analyzers, Rider's language injection, and any third-party tooling that keys off `[StringSyntax(...)]` will ignore `[Html]`, `[Regex]`, etc. — those members appear unannotated to every consumer except this analyzer. Where `[StringSyntax]` is a standard contract that travels with the metadata, the shortcuts are a dialect local to projects that reference this package.
 2. **Cross-assembly surface needs coordination.** Because the attributes are source-generated as `internal` per assembly, a shortcut on a public API in assembly A is still seen by this analyzer in a consuming assembly B — but only if B *also* references this analyzer. A consumer that doesn't will see a bare string with no annotation at all.
 
-The analyzer keeps the two apart by itself. On a member other assemblies can see (public or protected, in a library others compile against; see `StringSyntaxAnalyzer_PublicApi` under [Name conventions](#name-conventions-opt-in)), SSA007 does not offer the shortcut, and the SSA002/SSA003/SSA005 fixes write `[StringSyntax(...)]` instead of the shortcut. A public library can therefore turn shortcuts on and use them on its internals, and its public API keeps the standard contract.
+The analyzer keeps the two apart by itself. On a member other assemblies can see (public or protected, in a library others compile against; see `StringSyntaxAnalyzer_PublicApi` under [Name conventions](#name-conventions-opt-in)), SSA007 does not offer the shortcut, and the SSA002/SSA003/SSA005 fixes, and SSA009's on a property, write `[StringSyntax(...)]` instead of the shortcut. A public library can therefore turn shortcuts on and use them on its internals, and its public API keeps the standard contract.
 
-A shortcut is not generated when its name clashes with a type in a namespace the project imports: with `using System.Xml;` anywhere in the project, `[Xml]` would make every `XmlAttribute` ambiguous (CS0104), so the project gets every other shortcut and writes `[StringSyntax(Syntax.Xml)]` there.
+A shortcut is not generated where it would make a reference the project already has ambiguous. The shortcuts reach every file through the generated `global using StringSyntaxAttributeAnalyzer;`, so a file that also has `using System.Xml;` and names `XmlAttribute` unqualified would fail with CS0104 once `[Xml]` exists. The project then gets every other shortcut, and each `[Xml]` it applies fails with CS0246, with [SSA011](docs/SSA011.md) next to it saying why: write `[StringSyntax(Syntax.Xml)]` there, or write `System.Xml.XmlAttribute` in full wherever it is named unqualified and `[Xml]` comes back. Importing such a namespace is not enough on its own: `using System.Text.Json.Serialization;`, whose namespace holds `JsonAttribute`, keeps `[Json]` as long as no file names `JsonAttribute`. Only a `using` at the top of a file counts, since one inside a namespace declaration is searched before the global using.
 
 If in doubt, leave this off. `[StringSyntax(Syntax.Html)]` already reads well and costs nothing in portability.
 
@@ -629,7 +632,7 @@ Format-style constants (`DateTimeFormat`, `NumericFormat`, ...) and the generic 
 - Methods and return values are excluded — a method named `GetUrl` does not propagate the convention through its return value, and `[ReturnSyntax]` annotations are never flagged as redundant by name.
 - `[UnionSyntax(...)]` is excluded — multi-value annotations cannot be replaced by a single-name convention.
 
-**Assemblies nothing compiles against**: SSA008 and SSA010 split members by who can call them, as do SSA007 and the shortcut choice of the SSA002/SSA003/SSA005 fixes, and accessibility only answers that in a library other projects reference. An exe, a test project (`IsTestProject` is `true`) or an MSBuild task has public members that no other code compiles against, so there every member counts as internal: SSA008 reports redundant annotations on public members too, and SSA010 stays quiet. Exes and test projects are detected. For any other library that a host loads rather than compiles against, such as an MSBuild task, an analyzer or a plugin, set:
+**Assemblies nothing compiles against**: SSA008 and SSA010 split members by who can call them, as do SSA007 and the shortcut choice of the SSA002/SSA003/SSA005/SSA009 fixes, and accessibility only answers that in a library other projects reference. An exe, a test project (`IsTestProject` is `true`) or an MSBuild task has public members that no other code compiles against, so there every member counts as internal: SSA008 reports redundant annotations on public members too, and SSA010 stays quiet. Exes and test projects are detected. For any other library that a host loads rather than compiles against, such as an MSBuild task, an analyzer or a plugin, set:
 
 ```xml
 <PropertyGroup>
