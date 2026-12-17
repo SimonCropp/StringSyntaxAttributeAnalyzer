@@ -2268,6 +2268,130 @@ public class MismatchAnalyzerTests
         await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA007", "SSA007"]);
     }
 
+    // System.Text.Json.Serialization holds JsonAttribute, the abstract base of its
+    // attributes, so in a file that imports it `[Json]` is ambiguous (CS0104). SSA007
+    // offers only a shortcut that binds where the annotation is; [Html] still does.
+    [Test]
+    public async Task ShortcutAttribute_OptedIn_ShortcutAmbiguousInFile_SkipsSSA007()
+    {
+        var source =
+            """
+            using System.Text.Json.Serialization;
+
+            class Dto
+            {
+                [StringSyntax("Json")]
+                [JsonPropertyName("payload")]
+                public string Payload { get; set; } = "";
+
+                [StringSyntax("Html")]
+                public string Body { get; set; } = "";
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, emitShortcutAttributes: true);
+
+        var redundant = diagnostics.Single(_ => _.Id == "SSA007");
+        await Assert.That(redundant.GetMessage().Contains("\"Html\"")).IsTrue();
+    }
+
+    // A using inside a namespace is searched before the global using, so there `[Json]`
+    // binds System.Text.Json.Serialization.JsonAttribute rather than the shortcut.
+    [Test]
+    public async Task ShortcutAttribute_OptedIn_ShortcutShadowedInNamespace_SkipsSSA007()
+    {
+        var source =
+            """
+            namespace App
+            {
+                using System.Text.Json.Serialization;
+
+                class Dto
+                {
+                    [StringSyntax("Json")]
+                    public string Payload { get; set; } = "";
+                }
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, emitShortcutAttributes: true);
+
+        await Assert.That(diagnostics.Where(_ => _.Id == "SSA007")).IsEmpty();
+    }
+
+    [Test]
+    public async Task SSA012_ShortcutAmbiguousWithImportedAttributeClass()
+    {
+        var source =
+            """
+            using System.Text.Json.Serialization;
+
+            class Dto
+            {
+                [Json]
+                [JsonPropertyName("payload")]
+                public string Payload { get; set; } = "";
+
+                [return: Json]
+                public string Build() => "{}";
+
+                public void Load([JsonAttribute] string value) { }
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, emitShortcutAttributes: true);
+
+        var ambiguous = diagnostics.Where(_ => _.Id == "SSA012").ToArray();
+        await Assert.That(ambiguous.Length).IsEqualTo(3);
+        await Assert.That(ambiguous.All(_ => _.Properties["StringSyntaxValue"] == "Json")).IsTrue();
+    }
+
+    [Test]
+    public async Task SSA012_NotReported_WhereTheShortcutBinds()
+    {
+        var source =
+            """
+            using System.Text.Json.Serialization;
+
+            class Dto
+            {
+                [JsonPropertyName("payload")]
+                public string Payload { get; set; } = "";
+            }
+
+            class Holder
+            {
+                [StringSyntaxAttributeAnalyzer.Json]
+                public string Qualified { get; set; } = "";
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, emitShortcutAttributes: true);
+
+        await Assert.That(diagnostics.Where(_ => _.Id == "SSA012")).IsEmpty();
+    }
+
+    // [Xml] is left out where it would break `[XmlAttribute("id")]` (CS1614), so there is
+    // no shortcut to be ambiguous, and an attribute with arguments is never a shortcut.
+    [Test]
+    public async Task SSA012_NotReported_ForAnotherAttributeWithArguments()
+    {
+        var source =
+            """
+            using System.Xml.Serialization;
+
+            public class Dto
+            {
+                [XmlAttribute("id")]
+                public string Id { get; set; } = "";
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, emitShortcutAttributes: true);
+
+        await Assert.That(diagnostics.Where(_ => _.Id == "SSA012")).IsEmpty();
+    }
+
     [Test]
     public async Task ShortcutAttribute_OnPublicMember_MatchesNameConvention_NoSSA008OrSSA010()
     {

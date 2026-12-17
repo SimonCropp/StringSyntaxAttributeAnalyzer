@@ -141,12 +141,22 @@ static class Rules
     static DiagnosticDescriptor clashingShortcut = new(
         id: "SSA011",
         title: "Shortcut attribute is not generated because its name clashes with an imported type",
-        messageFormat: "[{0}] is not generated in this project: {1}{2} refers to {3}, and a generated {1} would make it ambiguous (CS0104). Fix: write {4} here, or write {3} in full there and at every other unqualified use.",
+        messageFormat: "[{0}] is not generated in this project: {1}{2} refers to {3}, and a generated {4} would make it ambiguous ({5}). Fix: write {6} here, or write {3} in full there and at every other unqualified use.",
         category: "StringSyntaxAttribute.Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Shortcut attributes reach every file through the generated global using. Where a file also imports a namespace with a type of the same name, such as System.Xml.XmlAttribute, and names that type unqualified, generating the shortcut would make the name ambiguous, so the generator leaves that shortcut out. Its uses then fail with CS0246; this warning says why. Write the long form, or qualify the other type where it is named so the shortcut is generated again.",
+        description: "Shortcut attributes reach every file through the generated global using. Where a file also imports a namespace with a type the shortcut would make ambiguous, and uses that type unqualified, generating the shortcut would break code that compiles today, so the generator leaves that shortcut out. That is System.Xml.XmlAttribute named as a type (CS0104), or System.Xml.Serialization.XmlAttributeAttribute applied as [XmlAttribute] (CS1614). Uses of the shortcut then fail with CS0246; this warning says why. Write the long form, or write the other type in full where it is used so the shortcut is generated again.",
         helpLinkUri: helpRoot + "SSA011.md");
+
+    static DiagnosticDescriptor ambiguousShortcut = new(
+        id: "SSA012",
+        title: "Shortcut attribute is ambiguous with an imported attribute class",
+        messageFormat: "[{0}] on {1} is ambiguous: this file also imports {2} (CS0104). Fix: replace it with {3}.",
+        category: "StringSyntaxAttribute.Usage",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: "The file imports a namespace that holds an attribute class with the shortcut's name, such as System.Text.Json.Serialization.JsonAttribute, so the shortcut does not bind here and the attribute fails with CS0104. The long form binds whatever the file imports. Apply mechanically with: dotnet format analyzers --diagnostics SSA012.",
+        helpLinkUri: helpRoot + "SSA012.md");
 
     public static readonly ImmutableArray<DiagnosticDescriptor> All =
     [
@@ -160,7 +170,8 @@ static class Rules
         redundantByConvention,
         missingReturnAnnotation,
         taggedOnlyByName,
-        clashingShortcut
+        clashingShortcut,
+        ambiguousShortcut
     ];
 
     // SSA001. No codefix — picking which side is wrong requires judgement, so there is
@@ -388,12 +399,16 @@ static class Rules
     }
 
     // SSA011. Created rather than reported: a generator reports through its own context.
-    // `site` comes from ReferenceSite. The fix names the long form, which works whatever
-    // the project imports.
+    // `written` is the reference as it appears (`XmlAttribute`, or `Xml` in an
+    // attribute), `code` the error generating the shortcut would cause there, and `site`
+    // comes from ReferenceSite. The fix names the long form, which works whatever the
+    // project imports.
     public static Diagnostic CreateClashingShortcut(
         Location location,
         string name,
+        string written,
         string clashingType,
+        string code,
         string site) =>
         Diagnostic.Create(
             clashingShortcut,
@@ -401,11 +416,38 @@ static class Rules
             messageArgs:
             [
                 name,
-                $"{name}Attribute",
+                written,
                 site,
                 clashingType,
+                $"{name}Attribute",
+                code,
                 FormatAttribute([SyntaxAttributeExtensions.ShortcutValue(name)], null)
             ]);
+
+    // SSA012. Reported on the attribute itself, which is also what the fix replaces, so
+    // the value is all the fixer needs. `written` is the name as it appears, `[Json]` or
+    // `[JsonAttribute]`.
+    public static void ReportAmbiguousShortcut(
+        SyntaxNodeAnalysisContext context,
+        Location location,
+        string written,
+        string name,
+        INamedTypeSymbol other,
+        ISymbol? host)
+    {
+        var value = SyntaxAttributeExtensions.ShortcutValue(name);
+        context.ReportDiagnostic(Diagnostic.Create(
+            ambiguousShortcut,
+            location,
+            properties: ImmutableDictionary<string, string?>.Empty.Add(ValueKey, value),
+            messageArgs:
+            [
+                written,
+                DescribeSymbol(host),
+                other.ToDisplayString(),
+                FormatAttribute([value], host)
+            ]));
+    }
 
     // Where the reference that kept a shortcut out is, in Site's form: ` (line 12)` in
     // the file of the use being reported, ` (D:\src\Holder.cs:12)` elsewhere.

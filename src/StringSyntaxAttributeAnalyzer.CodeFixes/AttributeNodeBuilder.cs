@@ -2,6 +2,7 @@
 // All methods take an existing host and return a replacement node with the new
 // attribute (or language comment) attached. Workspace concerns — Solution,
 // Document, Formatter pipeline — live in the provider.
+
 static class AttributeNodeBuilder
 {
     // The namespace the generator emits UnionSyntaxAttribute, ReturnSyntaxAttribute and
@@ -31,13 +32,16 @@ static class AttributeNodeBuilder
         SyntaxNode host,
         string value,
         string attributeName,
-        bool useConstant)
+        bool useConstant) =>
+        Attach(host, AttributeList(SingletonSeparatedList(StringSyntax(value, attributeName, useConstant))));
+
+    // `[StringSyntax("X")]` under the given name: `StringSyntax`, the generator's `Syntax`
+    // alias, or `ReturnSyntax`.
+    public static AttributeSyntax StringSyntax(string value, string attributeName, bool useConstant)
     {
         var argument = AttributeArgument(ValueExpression(value, useConstant));
-        var attribute = Attribute(ParseName(attributeName))
+        return Attribute(ParseName(attributeName))
             .WithArgumentList(AttributeArgumentList(SingletonSeparatedList(argument)));
-
-        return Attach(host, AttributeList(SingletonSeparatedList(attribute)));
     }
 
     public static SyntaxNode? AddUnionSyntax(

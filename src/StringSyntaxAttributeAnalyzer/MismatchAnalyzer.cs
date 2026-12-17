@@ -74,6 +74,16 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
                     SymbolKind.Property,
                     SymbolKind.Field,
                     SymbolKind.Method);
+
+                // SSA012: a shortcut that is ambiguous where it is applied, because the
+                // file also imports an attribute class of the same name. The generator
+                // leaves a shortcut out where that would break code that compiles, but an
+                // abstract class, like System.Text.Json.Serialization.JsonAttribute, never
+                // compiled as an attribute, and a shortcut an upstream exposes cannot be
+                // left out at all.
+                start.RegisterSyntaxNodeAction(
+                    AnalyzeAttributeForAmbiguousShortcut,
+                    SyntaxKind.Attribute);
             }
 
             // SSA008: a name-convention match makes the symbol's StringSyntax (or
@@ -207,15 +217,120 @@ public class MismatchAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var location = attribute.ApplicationSyntaxReference?
-            .GetSyntax(context.CancellationToken)
-            .GetLocation();
-        if (location is null)
+        if (attribute.ApplicationSyntaxReference?.GetSyntax(context.CancellationToken) is not { } syntax)
         {
             return;
         }
 
-        Rules.ReportRedundantShortcut(context, location, canonical);
+        // The shortcut has to bind to itself where the annotation is. In a file that also
+        // imports an attribute class of the same name, System.Text.Json.Serialization's
+        // abstract JsonAttribute say, `[Json]` is ambiguous (CS0104), and under a using
+        // inside a namespace it binds that class instead.
+        //
+        // A symbol action is handed no semantic model. RS1030 objects to building one
+        // because it would not be the model the driver analyzes the tree with, but under
+        // the driver it is: CompilationWithAnalyzers gives the compilation a caching
+        // SemanticModelProvider, which GetSemanticModel returns from. The call is also
+        // reached only for an annotation SSA007 is about to report.
+#pragma warning disable RS1030
+        var model = context.Compilation.GetSemanticModel(syntax.SyntaxTree);
+#pragma warning restore RS1030
+        if (!ShortcutBindsAt(model, syntax.SpanStart, canonical))
+        {
+            return;
+        }
+
+        Rules.ReportRedundantShortcut(context, syntax.GetLocation(), canonical);
+    }
+
+    // Whether `[name]` written at the position would bind to the shortcut. Bound
+    // speculatively, so every lookup rule is the compiler's own: usings inside a
+    // namespace, aliases, types declared in the enclosing namespaces.
+    static bool ShortcutBindsAt(SemanticModel model, int position, string name)
+    {
+        var bound = model.GetSpeculativeSymbolInfo(position, SyntaxFactory.Attribute(SyntaxFactory.IdentifierName(name))).Symbol;
+        var type = bound switch
+        {
+            IMethodSymbol constructor => constructor.ContainingType,
+            INamedTypeSymbol named => named,
+            _ => null
+        };
+        return type is not null &&
+               type.Name == $"{name}Attribute" &&
+               (name != "Any" || type.IsInShortcutNamespace());
+    }
+
+    static void AnalyzeAttributeForAmbiguousShortcut(SyntaxNodeAnalysisContext context)
+    {
+        // A shortcut takes no arguments, so `[XmlAttribute("id")]` means another attribute.
+        var attribute = (AttributeSyntax) context.Node;
+        if (attribute.Name is not IdentifierNameSyntax identifier ||
+            attribute.ArgumentList is {Arguments.Count: > 0})
+        {
+            return;
+        }
+
+        var written = identifier.Identifier.ValueText;
+        var name = written;
+        if (written.EndsWith("Attribute", StringComparison.Ordinal))
+        {
+            name = written.Substring(0, written.Length - "Attribute".Length);
+        }
+
+        if (!SyntaxAttributeExtensions.ShortcutAttributeNames.Contains(name))
+        {
+            return;
+        }
+
+        var info = context.SemanticModel.GetSymbolInfo(attribute, context.CancellationToken);
+        if (info.Symbol is not null ||
+            info.CandidateReason != CandidateReason.Ambiguous)
+        {
+            return;
+        }
+
+        // Only an ambiguity between the shortcut and another class of its own name, which
+        // is all an import can cause. One between `XmlAttribute` and
+        // `XmlAttributeAttribute` (CS1614) leaves which one was meant open.
+        var typeName = $"{name}Attribute";
+        var candidates = info.CandidateSymbols
+            .Select(_ => _ switch
+            {
+                IMethodSymbol constructor => constructor.ContainingType,
+                INamedTypeSymbol named => named,
+                _ => null
+            })
+            .Distinct(SymbolEqualityComparer.Default)
+            .OfType<INamedTypeSymbol>()
+            .ToArray();
+        if (candidates.Length < 2 ||
+            candidates.Any(_ => _.Name != typeName) ||
+            !candidates.Any(_ => _.IsInShortcutNamespace()))
+        {
+            return;
+        }
+
+        var other = candidates.First(_ => !_.IsInShortcutNamespace());
+        var host = GetAttributeHost(context.SemanticModel, attribute, context.CancellationToken);
+        Rules.ReportAmbiguousShortcut(context, attribute.GetLocation(), written, name, other, host);
+    }
+
+    // The declaration an attribute list sits on. A field's attributes apply to every
+    // declarator, and the message names the first.
+    static ISymbol? GetAttributeHost(SemanticModel model, AttributeSyntax attribute, Cancel cancel)
+    {
+        var declaration = attribute.Parent?.Parent;
+        if (declaration is BaseFieldDeclarationSyntax field)
+        {
+            declaration = field.Declaration.Variables.FirstOrDefault();
+        }
+
+        if (declaration is null)
+        {
+            return null;
+        }
+
+        return model.GetDeclaredSymbol(declaration, cancel);
     }
 
     static void AnalyzeSymbolForRedundantByConvention(

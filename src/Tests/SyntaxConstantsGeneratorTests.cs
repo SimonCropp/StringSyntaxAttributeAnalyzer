@@ -573,6 +573,140 @@ public class SyntaxConstantsGeneratorTests
         await Assert.That(string.Join(",", errors)).IsEqualTo("CS0246");
     }
 
+    // Attribute lookup tries `XmlAttribute` and `XmlAttributeAttribute`, so with
+    // System.Xml.Serialization imported, a generated XmlAttribute would make the
+    // serializer's `[XmlAttribute("id")]` ambiguous (CS1614).
+    [Test]
+    public async Task Shortcuts_SkipName_WhenAnAppliedAttributeWouldBecomeAmbiguous()
+    {
+        var (updated, generatorDiagnostics, shortcuts) = RunFiles(
+        [
+            ("Dto.cs",
+                """
+                using System.Xml.Serialization;
+
+                public class Dto
+                {
+                    [XmlAttribute("id")]
+                    public string Id { get; set; } = "";
+                }
+                """),
+            ("Holder.cs",
+                """
+                class Holder
+                {
+                    [Xml]
+                    internal string Body { get; set; } = "";
+                }
+                """)
+        ]);
+
+        await Assert.That(shortcuts.Contains("sealed class XmlAttribute")).IsFalse();
+        await Assert.That(shortcuts.Contains("sealed class JsonAttribute")).IsTrue();
+        var diagnostic = generatorDiagnostics.Single();
+        await Assert.That(diagnostic.Id).IsEqualTo("SSA011");
+        await Assert.That(diagnostic.GetMessage().Contains("(CS1614)")).IsTrue();
+        var errors = updated
+            .GetDiagnostics()
+            .Where(_ => _.Severity == DiagnosticSeverity.Error)
+            .Select(_ => _.Id)
+            .Distinct();
+        await Assert.That(string.Join(",", errors)).IsEqualTo("CS0246");
+    }
+
+    // Written in full or qualified, the serializer's attribute is found by one lookup
+    // only, so [Xml] stays.
+    [Test]
+    [Arguments("[XmlAttributeAttribute(\"id\")]")]
+    [Arguments("[System.Xml.Serialization.XmlAttribute(\"id\")]")]
+    public async Task Shortcuts_KeepName_WhenTheAppliedAttributeIsUnambiguous(string attribute)
+    {
+        var (updated, _, shortcuts) = RunFiles(
+        [
+            ("Dto.cs",
+                $$"""
+                  using System.Xml.Serialization;
+
+                  public class Dto
+                  {
+                      {{attribute}}
+                      public string Id { get; set; } = "";
+
+                      [Xml]
+                      internal string Body { get; set; } = "";
+                  }
+                  """)
+        ]);
+
+        await Assert.That(shortcuts.Contains("sealed class XmlAttribute")).IsTrue();
+        await Assert.That(Problems(updated)).IsEqualTo("");
+    }
+
+    // An attribute class of the shortcut's own name, applied as `[Xml]`, binds today and
+    // would be ambiguous with a generated one (CS0104).
+    [Test]
+    public async Task Shortcuts_SkipName_WhenAnAppliedAttributeClassSharesItsName()
+    {
+        var (updated, generatorDiagnostics, shortcuts) = RunFiles(
+        [
+            ("Lib.cs",
+                """
+                namespace Lib
+                {
+                    public class XmlAttribute : System.Attribute
+                    {
+                    }
+                }
+                """),
+            ("Holder.cs",
+                """
+                using Lib;
+
+                class Holder
+                {
+                    [Xml]
+                    internal string Body { get; set; } = "";
+                }
+                """)
+        ]);
+
+        await Assert.That(shortcuts.Contains("sealed class XmlAttribute")).IsFalse();
+        await Assert.That(generatorDiagnostics.Length).IsEqualTo(0);
+        await Assert.That(Problems(updated)).IsEqualTo("");
+    }
+
+    // System.Text.Json.Serialization.JsonAttribute is abstract, so `[Json]` next to it
+    // never compiled: it failed with CS0653 before the shortcut and fails with CS0104
+    // after. Leaving [Json] out would fix nothing there and cost every other file the
+    // shortcut, so it stays, and SSA012 reports the ambiguous use.
+    [Test]
+    public async Task Shortcuts_KeepName_WhenTheSharedNameIsAnAbstractAttribute()
+    {
+        var (updated, generatorDiagnostics, shortcuts) = RunFiles(
+        [
+            ("Dto.cs",
+                """
+                using System.Text.Json.Serialization;
+
+                public class Dto
+                {
+                    [Json]
+                    [JsonPropertyName("payload")]
+                    public string Payload { get; set; } = "";
+                }
+                """)
+        ]);
+
+        await Assert.That(shortcuts.Contains("sealed class JsonAttribute")).IsTrue();
+        await Assert.That(generatorDiagnostics.Length).IsEqualTo(0);
+        var errors = updated
+            .GetDiagnostics()
+            .Where(_ => _.Severity == DiagnosticSeverity.Error)
+            .Select(_ => _.Id)
+            .Distinct();
+        await Assert.That(string.Join(",", errors)).IsEqualTo("CS0104");
+    }
+
     // The project's own Lib.XmlAttribute keeps [Xml] out, and [Xml] binds to it, so it
     // was never a use of the shortcut.
     [Test]

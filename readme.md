@@ -32,8 +32,9 @@ Each rule has its own page with the message anatomy, every fix option, and the c
 | [SSA009](docs/SSA009.md) | Warning  | Yes      | Member returns an annotated value but has no return annotation     |
 | [SSA010](docs/SSA010.md) | Warning  | Yes      | Member visible to other assemblies is tagged only by its name (opt-in) |
 | [SSA011](docs/SSA011.md) | Warning  | —        | Shortcut attribute is not generated because its name clashes with an imported type (opt-in) |
+| [SSA012](docs/SSA012.md) | Warning  | Yes      | Shortcut attribute is ambiguous with an imported attribute class (opt-in) |
 
-SSA002, SSA003, and SSA005 ship a code fix that adds `[StringSyntax("<value>")]` to the declaration that lacks one. SSA006 rewrites the attribute in place, SSA007 swaps it for the shortcut form, SSA008 removes the redundant attribute or `//language=` comment, SSA009 annotates the return, and SSA010 adds `[StringSyntax]` to a public member that a name convention alone tags. SSA001 and SSA004 have no fix because both sides already have attributes and picking which side is wrong requires human judgement. SSA011 has no fix either: it says why a shortcut attribute is missing, and of its two ways out, the long form or qualifying the other type, only the project can pick.
+SSA002, SSA003, and SSA005 ship a code fix that adds `[StringSyntax("<value>")]` to the declaration that lacks one. SSA006 rewrites the attribute in place, SSA007 swaps it for the shortcut form, SSA008 removes the redundant attribute or `//language=` comment, SSA009 annotates the return, SSA010 adds `[StringSyntax]` to a public member that a name convention alone tags, and SSA012 swaps an ambiguous shortcut back for the long form. SSA001 and SSA004 have no fix because both sides already have attributes and picking which side is wrong requires human judgement. SSA011 has no fix either: it says why a shortcut attribute is missing, and of its two ways out, the long form or qualifying the other type, only the project can pick.
 
 
 ### Reading a diagnostic
@@ -62,7 +63,7 @@ SSA001 and SSA004 are left out on purpose: each has two competing fixes (re-anno
 The messages and the per-rule pages are written so an agent reading a build log can act without further context. The failure mode to guard against is an agent making a warning disappear rather than fixing the bug it reports: suppressing with `#pragma`, deleting the annotation from the annotated side, or widening the target to `[UnionSyntax]` or `[StringSyntax("*")]`. The block below is ready to paste into a consumer repository's `AGENTS.md` or `CLAUDE.md` to head that off:
 
 ```md
-## StringSyntaxAttributeAnalyzer (SSA001–SSA011)
+## StringSyntaxAttributeAnalyzer (SSA001–SSA012)
 
 This project uses StringSyntaxAttributeAnalyzer to stop strings of one syntax
 (regex, JSON, HTML, SQL, ...) from flowing into slots that expect another.
@@ -93,6 +94,10 @@ https://github.com/SimonCropp/StringSyntaxAttributeAnalyzer/blob/main/docs/<ID>.
   `Fix:` clause. Do not rename the member to get rid of the warning.
 - SSA011 (shortcut not generated): write the attribute from the `Fix:` clause
   in place of the shortcut, or qualify the other type where the message says.
+- SSA012 (shortcut ambiguous in this file): replace it with the attribute from
+  the `Fix:` clause. Do not remove the file's other using to make it go away. A
+  build reports only the CS0104 that names `StringSyntaxAttributeAnalyzer.<Name>Attribute`;
+  `dotnet format analyzers --diagnostics SSA012` fixes those.
 
 Apply the mechanical fixes without an IDE:
 
@@ -204,7 +209,9 @@ These shortcut attributes are **recognized only by this analyzer**. They are ind
 
 The analyzer keeps the two apart by itself. On a member other assemblies can see (public or protected, in a library others compile against; see `StringSyntaxAnalyzer_PublicApi` under [Name conventions](#name-conventions-opt-in)), SSA007 does not offer the shortcut, and the SSA002/SSA003/SSA005 fixes, and SSA009's on a property, write `[StringSyntax(...)]` instead of the shortcut. A public library can therefore turn shortcuts on and use them on its internals, and its public API keeps the standard contract.
 
-A shortcut is not generated where it would make a reference the project already has ambiguous. The shortcuts reach every file through the generated `global using StringSyntaxAttributeAnalyzer;`, so a file that also has `using System.Xml;` and names `XmlAttribute` unqualified would fail with CS0104 once `[Xml]` exists. The project then gets every other shortcut, and each `[Xml]` it applies fails with CS0246, with [SSA011](docs/SSA011.md) next to it saying why: write `[StringSyntax(Syntax.Xml)]` there, or write `System.Xml.XmlAttribute` in full wherever it is named unqualified and `[Xml]` comes back. Importing such a namespace is not enough on its own: `using System.Text.Json.Serialization;`, whose namespace holds `JsonAttribute`, keeps `[Json]` as long as no file names `JsonAttribute`. Only a `using` at the top of a file counts, since one inside a namespace declaration is searched before the global using.
+A shortcut is not generated where it would break code that compiles today. The shortcuts reach every file through the generated `global using StringSyntaxAttributeAnalyzer;`, so a file that also has `using System.Xml;` and names `XmlAttribute` unqualified would fail with CS0104 once `[Xml]` exists, and a file with `using System.Xml.Serialization;` and the serializer's `[XmlAttribute("id")]` would fail with CS1614. The project then gets every other shortcut, and each `[Xml]` it applies fails with CS0246, with [SSA011](docs/SSA011.md) next to it saying why: write `[StringSyntax(Syntax.Xml)]` there, or write the other type in full where it is used and `[Xml]` comes back. Only a `using` at the top of a file counts, since one inside a namespace declaration is searched before the global using.
+
+A shortcut can also be ambiguous in one file without anything to keep it out. `System.Text.Json.Serialization` holds `JsonAttribute`, the abstract base of its attributes, so in a file that imports it, `[Json]` fails with CS0104. Nothing compiled there before, so `[Json]` stays for the rest of the project, and [SSA012](docs/SSA012.md) reports the use in the IDE with a fix that writes the long form. A command-line build shows only the CS0104, because the compiler runs no analyzer once an attribute fails to bind; `dotnet format analyzers --diagnostics SSA012` applies the fix there. SSA007 and the fixes that add an annotation never write a shortcut where it would not bind.
 
 If in doubt, leave this off. `[StringSyntax(Syntax.Html)]` already reads well and costs nothing in portability.
 

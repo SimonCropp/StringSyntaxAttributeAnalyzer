@@ -1547,6 +1547,104 @@ public class AddStringSyntaxCodeFixProviderTests
         await Assert.That(exposed.Single().EquivalenceKey).IsEqualTo(hidden.Single().EquivalenceKey);
     }
 
+    // System.Text.Json.Serialization's abstract JsonAttribute makes `[Json]` ambiguous in
+    // this file (CS0104), so the fix writes the long form, which binds whatever the file
+    // imports.
+    [Test]
+    public async Task SSA002_ShortcutAmbiguousInFile_AddsStringSyntax()
+    {
+        var source =
+            """
+            using System.Text.Json.Serialization;
+
+            public class Target
+            {
+                public void Consume([StringSyntax("Json")] string value) { }
+            }
+
+            class Dto
+            {
+                [JsonPropertyName("payload")]
+                internal string Payload { get; set; }
+
+                public void Use(Target target) => target.Consume(Payload);
+            }
+            """;
+
+        var fixedSource = await CodeFixVerify.Apply(
+            source,
+            new()
+            {
+                DiagnosticId = "SSA002",
+                EmitShortcutAttributes = true
+            });
+
+        await Contains(
+            fixedSource,
+            """
+                [JsonPropertyName("payload")]
+                [Syntax(Syntax.Json)]
+                internal string Payload { get; set; }
+            """);
+    }
+
+    [Test]
+    public async Task SSA012_ReplacesShortcutWithStringSyntax()
+    {
+        var source =
+            """
+            using System.Text.Json.Serialization;
+
+            class Dto
+            {
+                [Json, JsonPropertyName("payload")]
+                public string Payload { get; set; } = "";
+            }
+            """;
+
+        var fixedSource = await CodeFixVerify.Apply(
+            source,
+            new()
+            {
+                DiagnosticId = "SSA012",
+                EmitShortcutAttributes = true
+            });
+
+        await Contains(fixedSource, """[Syntax(Syntax.Json), JsonPropertyName("payload")]""");
+    }
+
+    // [StringSyntax] cannot target a return, so `[return: Json]` becomes the method's
+    // own [ReturnSyntax].
+    [Test]
+    public async Task SSA012_ReturnTarget_ReplacesShortcutWithReturnSyntax()
+    {
+        var source =
+            """
+            using System.Text.Json.Serialization;
+
+            class Dto
+            {
+                [return: Json]
+                public string Build() => "{}";
+            }
+            """;
+
+        var fixedSource = await CodeFixVerify.Apply(
+            source,
+            new()
+            {
+                DiagnosticId = "SSA012",
+                EmitShortcutAttributes = true
+            });
+
+        await Contains(
+            fixedSource,
+            """
+                [ReturnSyntax(Syntax.Json)]
+                public string Build() => "{}";
+            """);
+    }
+
     static Task<string> ApplyFix(string source, string? diagnosticId = null) =>
         CodeFixVerify.Apply(source, new() { DiagnosticId = diagnosticId });
 

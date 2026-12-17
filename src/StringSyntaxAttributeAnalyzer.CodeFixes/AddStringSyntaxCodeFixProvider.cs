@@ -12,6 +12,7 @@ public class AddStringSyntaxCodeFixProvider : CodeFixProvider
     const string redundantStringSyntaxId = "SSA007";
     const string missingReturnAnnotationId = "SSA009";
     const string taggedOnlyByNameId = "SSA010";
+    const string ambiguousShortcutId = "SSA012";
 
     public override ImmutableArray<string> FixableDiagnosticIds =>
     [
@@ -20,7 +21,8 @@ public class AddStringSyntaxCodeFixProvider : CodeFixProvider
         equalityMissingFormatId,
         redundantStringSyntaxId,
         missingReturnAnnotationId,
-        taggedOnlyByNameId
+        taggedOnlyByNameId,
+        ambiguousShortcutId
     ];
 
     public override FixAllProvider GetFixAllProvider() =>
@@ -38,6 +40,12 @@ public class AddStringSyntaxCodeFixProvider : CodeFixProvider
             if (diagnostic.Id == redundantStringSyntaxId)
             {
                 await ShortcutReplacer.RegisterAsync(context, diagnostic).ConfigureAwait(false);
+                continue;
+            }
+
+            if (diagnostic.Id == ambiguousShortcutId)
+            {
+                await ShortcutExpander.RegisterAsync(context, diagnostic, generatedUsings).ConfigureAwait(false);
                 continue;
             }
 
@@ -118,9 +126,10 @@ public class AddStringSyntaxCodeFixProvider : CodeFixProvider
                     diagnostic);
             }
 
+            var model = compilation?.GetSemanticModel(declarationTree);
             foreach (var singleValue in values)
             {
-                var useShortcut = allowShortcut && CanUseShortcut(compilation, host, singleValue);
+                var useShortcut = allowShortcut && CanUseShortcut(model, host, singleValue);
                 var (title, equivalenceKey) = BuildFixMetadata(host, singleValue, generatedUsings, useShortcut);
                 context.RegisterCodeFix(
                     CodeAction.Create(
@@ -167,6 +176,7 @@ public class AddStringSyntaxCodeFixProvider : CodeFixProvider
 
         var compilation = await document.Project.GetCompilationAsync(cancel).ConfigureAwait(false);
         var generatedUsings = HasGeneratedUsings(compilation);
+        var model = await document.GetSemanticModelAsync(cancel).ConfigureAwait(false);
 
         SyntaxNode? newTargetNode;
         if (targetNode is LocalDeclarationStatementSyntax localHost)
@@ -186,7 +196,7 @@ public class AddStringSyntaxCodeFixProvider : CodeFixProvider
                 attributeName,
                 generatedUsings);
         }
-        else if (allowShortcut && CanUseShortcut(compilation, targetNode, values[0]))
+        else if (allowShortcut && CanUseShortcut(model, targetNode, values[0]))
         {
             // Shortcut attributes (`[Html]`, `[Regex]`, ...) are source-generated
             // into the consumer's compilation when they opt in with
@@ -304,10 +314,15 @@ public class AddStringSyntaxCodeFixProvider : CodeFixProvider
     //     compilation);
     //   - the host can carry an attribute whose target is Field/Property/Parameter
     //     (the shortcut's AttributeUsage doesn't include methods or return values);
-    //   - the value is a known constant (shortcuts are only generated for those).
-    static bool CanUseShortcut(Compilation? compilation, SyntaxNode? host, string value)
+    //   - the value is a known constant (shortcuts are only generated for those);
+    //   - `[Name]` binds to the shortcut at the host. In a file that also imports an
+    //     attribute class of the same name, System.Text.Json.Serialization's abstract
+    //     JsonAttribute say, it is ambiguous (CS0104), and under a using inside a
+    //     namespace it binds that class instead. Bound speculatively, so the lookup is
+    //     the compiler's own. MismatchAnalyzer's SSA007 makes the same check.
+    static bool CanUseShortcut(SemanticModel? model, SyntaxNode? host, string value)
     {
-        if (compilation is null)
+        if (model is null)
         {
             return false;
         }
@@ -324,10 +339,22 @@ public class AddStringSyntaxCodeFixProvider : CodeFixProvider
             return false;
         }
 
-        return compilation.GetTypeByMetadataName($"StringSyntaxAttributeAnalyzer.{value}Attribute") is not null;
+        if (model.Compilation.GetTypeByMetadataName($"{AttributeNodeBuilder.GeneratedNamespace}.{value}Attribute") is null)
+        {
+            return false;
+        }
+
+        var bound = model.GetSpeculativeSymbolInfo(host.SpanStart, Attribute(IdentifierName(value))).Symbol;
+        var type = bound switch
+        {
+            IMethodSymbol constructor => constructor.ContainingType,
+            INamedTypeSymbol named => named,
+            _ => null
+        };
+        return type?.Name == $"{value}Attribute";
     }
 
-    static string SingleValueAttributeName(bool generatedUsings)
+    internal static string SingleValueAttributeName(bool generatedUsings)
     {
         if (generatedUsings)
         {
@@ -339,7 +366,7 @@ public class AddStringSyntaxCodeFixProvider : CodeFixProvider
 
     // Names from the generated namespace resolve unqualified only while the generator's
     // global usings are in scope.
-    static string Qualify(string name, bool generatedUsings)
+    internal static string Qualify(string name, bool generatedUsings)
     {
         if (generatedUsings)
         {
