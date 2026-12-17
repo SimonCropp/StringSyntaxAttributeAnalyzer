@@ -5,6 +5,7 @@ public class AddStringSyntaxCodeFixProvider : CodeFixProvider
     // Kept in sync with MismatchAnalyzer. Duplicated instead of shared to keep
     // the analyzer project free of a back-reference from the codefix project.
     const string valueKey = "StringSyntaxValue";
+    const string exposedKey = "Exposed";
     const string missingSourceFormatId = "SSA002";
     const string droppedFormatId = "SSA003";
     const string equalityMissingFormatId = "SSA005";
@@ -91,9 +92,11 @@ public class AddStringSyntaxCodeFixProvider : CodeFixProvider
                 })
                 .ToArray();
 
-            // SSA010 is about what other tools read, and they read [StringSyntax] but
-            // not a shortcut, so its fix never writes one.
-            var allowShortcut = diagnostic.Id != taggedOnlyByNameId;
+            // Other tools read [StringSyntax] but not a shortcut. SSA010 is about what
+            // they read, and a declaration the analyzer marked exposed is one they read,
+            // so neither fix writes a shortcut.
+            var allowShortcut = diagnostic.Id != taggedOnlyByNameId &&
+                                !diagnostic.Properties.ContainsKey(exposedKey);
 
             // For a union source (multiple values), offer one fix per option — and, when
             // the host can carry UnionSyntax (property/field/parameter), an additional

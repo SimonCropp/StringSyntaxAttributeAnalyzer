@@ -314,7 +314,7 @@ public class MessageTests
     {
         var source =
             """
-            public class Holder
+            class Holder
             {
                 [StringSyntax("Html")]
                 public string Value { get; set; } = null!;

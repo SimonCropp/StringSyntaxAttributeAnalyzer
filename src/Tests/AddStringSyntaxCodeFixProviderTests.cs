@@ -756,12 +756,12 @@ public class AddStringSyntaxCodeFixProviderTests
                 sealed class RegexAttribute : System.Attribute;
             }
 
-            public class Target
+            class Target
             {
                 public void Consume([StringSyntaxAttributeAnalyzer.Regex] string value) { }
             }
 
-            public class Holder
+            class Holder
             {
                 public string Value { get; set; }
 
@@ -786,12 +786,12 @@ public class AddStringSyntaxCodeFixProviderTests
                 sealed class RegexAttribute : System.Attribute;
             }
 
-            public class Target
+            class Target
             {
                 public static void Consume(string value) { }
             }
 
-            public class Holder
+            class Holder
             {
                 [StringSyntaxAttributeAnalyzer.Regex]
                 public string Pattern { get; set; }
@@ -816,7 +816,7 @@ public class AddStringSyntaxCodeFixProviderTests
                 sealed class HtmlAttribute : System.Attribute;
             }
 
-            public class Holder
+            class Holder
             {
                 [StringSyntax("Html")]
                 public string Body { get; set; } = "";
@@ -921,7 +921,7 @@ public class AddStringSyntaxCodeFixProviderTests
                 sealed class HtmlAttribute : System.Attribute;
             }
 
-            public class Holder
+            class Holder
             {
                 [StringSyntax("Html")]
                 public string Body { get; set; } = "";
@@ -946,7 +946,7 @@ public class AddStringSyntaxCodeFixProviderTests
                 sealed class AnyAttribute : System.Attribute;
             }
 
-            public class Holder
+            class Holder
             {
                 [StringSyntax("*")]
                 public string Anything { get; set; } = "";
@@ -1024,12 +1024,12 @@ public class AddStringSyntaxCodeFixProviderTests
                 sealed class HtmlAttribute : System.Attribute;
             }
 
-            public class Target
+            class Target
             {
                 public void Consume([StringSyntax("html")] string value) { }
             }
 
-            public class Holder
+            class Holder
             {
                 public string Value { get; set; }
 
@@ -1060,7 +1060,7 @@ public class AddStringSyntaxCodeFixProviderTests
                 sealed class HtmlAttribute : System.Attribute;
             }
 
-            public class Holder
+            class Holder
             {
                 [StringSyntax("html")]
                 public string Body { get; set; } = "";
@@ -1331,6 +1331,68 @@ public class AddStringSyntaxCodeFixProviderTests
             });
 
         await Contains(fixedSource, "public void Load([Syntax(Syntax.Json)] string json) { }");
+    }
+
+    [Test]
+    public async Task SSA002_OnExposedMember_AddsStringSyntax_EvenWithShortcuts()
+    {
+        // A shortcut on a public member is read by this analyzer alone, so the fix
+        // writes the long form there, as the message says.
+        var source =
+            """
+            public class Target
+            {
+                public void Consume([StringSyntax("Regex")] string value) { }
+            }
+
+            public class Holder
+            {
+                public string Value { get; set; }
+
+                public void Use(Target target) => target.Consume(Value);
+            }
+            """;
+
+        var fixedSource = await CodeFixVerify.Apply(
+            source,
+            new()
+            {
+                DiagnosticId = "SSA002",
+                EmitShortcutAttributes = true
+            });
+
+        await Contains(fixedSource, "[Syntax(Syntax.Regex)]");
+        await Assert.That(fixedSource.Contains("[Regex]")).IsFalse();
+    }
+
+    [Test]
+    public async Task SSA003_OnExposedParameter_AddsStringSyntax_EvenWithShortcuts()
+    {
+        var source =
+            """
+            public class Target
+            {
+                public static void Consume(string value) { }
+            }
+
+            class Holder
+            {
+                [StringSyntax("Regex")]
+                public string Pattern { get; set; }
+
+                public void Use() => Target.Consume(Pattern);
+            }
+            """;
+
+        var fixedSource = await CodeFixVerify.Apply(
+            source,
+            new()
+            {
+                DiagnosticId = "SSA003",
+                EmitShortcutAttributes = true
+            });
+
+        await Contains(fixedSource, "Consume([Syntax(Syntax.Regex)] string value)");
     }
 
     static Task<string> ApplyFix(string source, string? diagnosticId = null) =>

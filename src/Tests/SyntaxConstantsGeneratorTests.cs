@@ -221,6 +221,82 @@ public class SyntaxConstantsGeneratorTests
     }
 
     [Test]
+    public async Task Shortcuts_SkipNameThatClashesWithImportedNamespace()
+    {
+        // `System.Xml.XmlAttribute` and the `[Xml]` shortcut would both be imported, and
+        // every unqualified `XmlAttribute` would fail with CS0104.
+        var source =
+            """
+            using System.Xml;
+
+            public class Wrapper
+            {
+                public XmlAttribute Attribute { get; set; }
+
+                [Json]
+                internal string Body { get; set; } = "";
+            }
+            """;
+
+        var (updated, _) = RunDownstream(source);
+
+        var shortcuts = updated.SyntaxTrees
+            .Single(_ => _.FilePath.EndsWith("Syntax.Shortcuts.g.cs"))
+            .ToString();
+        await Assert.That(shortcuts.Contains("sealed class XmlAttribute")).IsFalse();
+        await Assert.That(shortcuts.Contains("sealed class JsonAttribute")).IsTrue();
+        await Assert.That(Problems(updated)).IsEqualTo("");
+    }
+
+    [Test]
+    public async Task Shortcuts_SkipNameThatClashesWithGlobalUsing()
+    {
+        var source =
+            """
+            global using global::System.Xml;
+
+            public class Wrapper
+            {
+                public XmlAttribute Attribute { get; set; }
+            }
+            """;
+
+        var (updated, _) = RunDownstream(source);
+
+        var shortcuts = updated.SyntaxTrees
+            .Single(_ => _.FilePath.EndsWith("Syntax.Shortcuts.g.cs"))
+            .ToString();
+        await Assert.That(shortcuts.Contains("sealed class XmlAttribute")).IsFalse();
+        await Assert.That(Problems(updated)).IsEqualTo("");
+    }
+
+    [Test]
+    public async Task Shortcuts_KeepNameWhenClashingNamespaceIsNotImported()
+    {
+        // System.Xml is referenced but not imported, and an alias imports no names.
+        var source =
+            """
+            using XmlNodes = System.Xml;
+
+            public class Wrapper
+            {
+                public XmlNodes.XmlAttribute Attribute { get; set; }
+
+                [Xml]
+                internal string Body { get; set; } = "";
+            }
+            """;
+
+        var (updated, _) = RunDownstream(source);
+
+        var shortcuts = updated.SyntaxTrees
+            .Single(_ => _.FilePath.EndsWith("Syntax.Shortcuts.g.cs"))
+            .ToString();
+        await Assert.That(shortcuts.Contains("sealed class XmlAttribute")).IsTrue();
+        await Assert.That(Problems(updated)).IsEqualTo("");
+    }
+
+    [Test]
     public async Task SkipsPolyfill_WhenStringSyntaxAttributeVisibleFromReference()
     {
         // The BCL reference set for .NET 10 includes StringSyntaxAttribute, so
@@ -371,7 +447,7 @@ public class SyntaxConstantsGeneratorTests
     {
         var source =
             """
-            public class Consumer
+            class Consumer
             {
                 [StringSyntax(Syntax.Json)]
                 public string Body { get; set; }

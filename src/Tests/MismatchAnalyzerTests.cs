@@ -1663,7 +1663,7 @@ public class MismatchAnalyzerTests
     {
         var source =
             """
-            public class Holder
+            class Holder
             {
                 [StringSyntax("Html")]
                 public string Body { get; set; } = "";
@@ -1755,7 +1755,7 @@ public class MismatchAnalyzerTests
     {
         var source =
             """
-            public class Holder
+            class Holder
             {
                 [StringSyntax(Syntax.Any)]
                 public string Anything { get; set; } = "";
@@ -1829,7 +1829,7 @@ public class MismatchAnalyzerTests
     {
         var source =
             """
-            public class Holder
+            class Holder
             {
                 [StringSyntax("html")]
                 public string Body { get; set; } = "";
@@ -2109,10 +2109,11 @@ public class MismatchAnalyzerTests
     }
 
     [Test]
-    public async Task StringSyntax_OptedIn_MatchesNameConvention_OnPublicMember_ReportsOnlySSA007()
+    public async Task StringSyntax_OptedIn_MatchesNameConvention_OnPublicMember_ReportsNothing()
     {
-        // On a member other assemblies see, SSA008 leaves the attribute alone, so only
-        // SSA007's rewrite is offered.
+        // On a member other assemblies see, the attribute is what their tools read.
+        // SSA008 would delete it and SSA007 would swap it for a shortcut they cannot
+        // read, so both leave it alone.
         var source =
             """
             public class Holder
@@ -2127,7 +2128,69 @@ public class MismatchAnalyzerTests
             editorConfig: "stringsyntax.name_conventions = enabled",
             emitShortcutAttributes: true);
 
+        await Assert.That(diagnostics).IsEmpty();
+    }
+
+    [Test]
+    public async Task ShortcutAttribute_OptedIn_StringSyntaxOnExposedMember_NoSSA007()
+    {
+        // Only the internal member is offered the shortcut. The public and protected
+        // ones keep [StringSyntax], which other assemblies' tools read.
+        var source =
+            """
+            public class Holder
+            {
+                [StringSyntax("Html")]
+                public string Body { get; set; } = "";
+
+                [StringSyntax("Xml")]
+                protected string Feed = "";
+
+                public void Load([StringSyntax("Regex")] string pattern) { }
+
+                [StringSyntax("Json")]
+                internal string Payload { get; set; } = "";
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source, emitShortcutAttributes: true);
+
         await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA007"]);
+        await Assert.That(diagnostics[0].Properties["StringSyntaxValue"]).IsEqualTo("Json");
+    }
+
+    [Test]
+    public async Task SSA002_FixTargetExposed_CarriesExposedProperty()
+    {
+        // The codefix cannot tell which members other assemblies see, so the analyzer
+        // marks those fix sites for it.
+        var source =
+            """
+            public class Target
+            {
+                public void Consume([StringSyntax("Regex")] string value) { }
+            }
+
+            public class Holder
+            {
+                public string Exposed { get; set; } = "";
+                internal string Hidden { get; set; } = "";
+
+                public void Use(Target target)
+                {
+                    target.Consume(Exposed);
+                    target.Consume(Hidden);
+                }
+            }
+            """;
+
+        var diagnostics = await GetDiagnostics(source);
+
+        await Assert.That(diagnostics.Select(_ => _.Id)).IsEquivalentTo(["SSA002", "SSA002"]);
+        var exposed = diagnostics.Single(_ => _.GetMessage().Contains("'Holder.Exposed'"));
+        var hidden = diagnostics.Single(_ => _.GetMessage().Contains("'Holder.Hidden'"));
+        await Assert.That(exposed.Properties["Exposed"]).IsEqualTo("true");
+        await Assert.That(hidden.Properties.ContainsKey("Exposed")).IsFalse();
     }
 
     [Test]

@@ -199,7 +199,9 @@ These shortcut attributes are **recognized only by this analyzer**. They are ind
 1. **Other tools see nothing.** The BCL, Roslyn's built-in string-syntax analyzers, Rider's language injection, and any third-party tooling that keys off `[StringSyntax(...)]` will ignore `[Html]`, `[Regex]`, etc. — those members appear unannotated to every consumer except this analyzer. Where `[StringSyntax]` is a standard contract that travels with the metadata, the shortcuts are a dialect local to projects that reference this package.
 2. **Cross-assembly surface needs coordination.** Because the attributes are source-generated as `internal` per assembly, a shortcut on a public API in assembly A is still seen by this analyzer in a consuming assembly B — but only if B *also* references this analyzer. A consumer that doesn't will see a bare string with no annotation at all.
 
-**Only recommended when every project in a domain uses this analyzer.** For a self-contained application or a set of libraries under one team's control where the team has standardized on this package, the shortcuts are a concise, readable win. For shipping a public library, a plug-in SDK, or anything consumed by projects outside that boundary, stick with `[StringSyntax(...)]` — it's the standard contract and the shortcut's terseness isn't worth the asymmetric visibility.
+The analyzer keeps the two apart by itself. On a member other assemblies can see (public or protected, in a library others compile against; see `StringSyntaxAnalyzer_PublicApi` under [Name conventions](#name-conventions-opt-in)), SSA007 does not offer the shortcut, and the SSA002/SSA003/SSA005 fixes write `[StringSyntax(...)]` instead of the shortcut. A public library can therefore turn shortcuts on and use them on its internals, and its public API keeps the standard contract.
+
+A shortcut is not generated when its name clashes with a type in a namespace the project imports: with `using System.Xml;` anywhere in the project, `[Xml]` would make every `XmlAttribute` ambiguous (CS0104), so the project gets every other shortcut and writes `[StringSyntax(Syntax.Xml)]` there.
 
 If in doubt, leave this off. `[StringSyntax(Syntax.Html)]` already reads well and costs nothing in portability.
 
@@ -627,7 +629,7 @@ Format-style constants (`DateTimeFormat`, `NumericFormat`, ...) and the generic 
 - Methods and return values are excluded — a method named `GetUrl` does not propagate the convention through its return value, and `[ReturnSyntax]` annotations are never flagged as redundant by name.
 - `[UnionSyntax(...)]` is excluded — multi-value annotations cannot be replaced by a single-name convention.
 
-**Assemblies nothing compiles against**: SSA008 and SSA010 split members by who can call them, and accessibility only answers that in a library other projects reference. An exe, a test project (`IsTestProject` is `true`) or an MSBuild task has public members that no other code compiles against, so there every member counts as internal: SSA008 reports redundant annotations on public members too, and SSA010 stays quiet. Exes and test projects are detected. For any other library that a host loads rather than compiles against, such as an MSBuild task, an analyzer or a plugin, set:
+**Assemblies nothing compiles against**: SSA008 and SSA010 split members by who can call them, as do SSA007 and the shortcut choice of the SSA002/SSA003/SSA005 fixes, and accessibility only answers that in a library other projects reference. An exe, a test project (`IsTestProject` is `true`) or an MSBuild task has public members that no other code compiles against, so there every member counts as internal: SSA008 reports redundant annotations on public members too, and SSA010 stays quiet. Exes and test projects are detected. For any other library that a host loads rather than compiles against, such as an MSBuild task, an analyzer or a plugin, set:
 
 ```xml
 <PropertyGroup>

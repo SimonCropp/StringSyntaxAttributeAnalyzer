@@ -286,11 +286,17 @@ public class SyntaxConstantsGenerator :
         "Any"
     ];
 
-    static string BuildShortcutAttributesBody(bool embed)
+    static string BuildShortcutAttributesBody(bool embed, string clashing)
     {
+        var skipped = clashing.Split([','], StringSplitOptions.RemoveEmptyEntries);
         var builder = new StringBuilder();
         foreach (var name in shortcutNames)
         {
+            if (Array.IndexOf(skipped, name) >= 0)
+            {
+                continue;
+            }
+
             var value = SyntaxAttributeExtensions.ShortcutValue(name);
             builder.Append(
                 $$"""
@@ -432,16 +438,87 @@ public class SyntaxConstantsGenerator :
                 string.Equals(value, "true", StringComparison.OrdinalIgnoreCase))
             .Combine(shortcutsAlreadyVisible);
 
+        // A shortcut is skipped where the project imports a namespace that holds a type
+        // of the same name, such as `using System.Xml;` with `System.Xml.XmlAttribute`.
+        // The shortcuts arrive through `global using StringSyntaxAttributeAnalyzer;`, and
+        // two namespace imports with one name make every use of that name ambiguous
+        // (CS0104), including the project's own code that never mentions a shortcut. The
+        // project writes `[StringSyntax(Syntax.Xml)]` there instead, and SSA007 and the
+        // codefixes offer only the shortcuts the compilation has. The names travel as
+        // one sorted string so the output is cached while the imports do not change.
+        var importedNamespaces = context.SyntaxProvider
+            .CreateSyntaxProvider(
+                static (node, _) => node is UsingDirectiveSyntax {Alias: null, Name: not null} directive &&
+                                    directive.StaticKeyword.IsKind(SyntaxKind.None),
+                static (syntaxContext, _) => StripGlobalAlias(((UsingDirectiveSyntax) syntaxContext.Node).Name!.ToString()))
+            .Collect();
+
+        var clashingShortcuts = importedNamespaces
+            .Combine(context.CompilationProvider)
+            .Select((pair, _) => FindClashingShortcuts(pair.Right, pair.Left));
+
         context.RegisterSourceOutput(
-            emitShortcuts.Combine(useEmbedded),
+            emitShortcuts.Combine(useEmbedded).Combine(clashingShortcuts),
             (ctx, pair) =>
             {
-                var ((emit, alreadyVisible), embed) = pair;
+                var (((emit, alreadyVisible), embed), clashing) = pair;
                 if (emit && !alreadyVisible)
                 {
-                    ctx.AddSource("Syntax.Shortcuts.g.cs", BuildShortcutAttributesBody(embed));
+                    ctx.AddSource("Syntax.Shortcuts.g.cs", BuildShortcutAttributesBody(embed, clashing));
                 }
             });
+    }
+
+    static string StripGlobalAlias(string name) =>
+        name.StartsWith("global::", StringComparison.Ordinal) ? name.Substring("global::".Length) : name;
+
+    // Comma-joined, in shortcutNames order, so equal inputs give an equal string.
+    static string FindClashingShortcuts(Compilation compilation, ImmutableArray<string> namespaces)
+    {
+        var distinct = namespaces
+            .Where(_ => _ != "StringSyntaxAttributeAnalyzer")
+            .Distinct()
+            .ToArray();
+        if (distinct.Length == 0)
+        {
+            return "";
+        }
+
+        var clashing = new List<string>();
+        foreach (var name in shortcutNames)
+        {
+            foreach (var namespaceName in distinct)
+            {
+                if (IsVisible(compilation, $"{namespaceName}.{name}Attribute"))
+                {
+                    clashing.Add(name);
+                    break;
+                }
+            }
+        }
+
+        return string.Join(",", clashing);
+    }
+
+    // Whether code in this compilation can name the type: declared here, or reachable
+    // in a reference. A referenced copy marked [Embedded] binds nowhere, so it is not.
+    static bool IsVisible(Compilation compilation, string metadataName)
+    {
+        foreach (var type in compilation.GetTypesByMetadataName(metadataName))
+        {
+            if (SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly))
+            {
+                return true;
+            }
+
+            if (compilation.IsSymbolAccessibleWithin(type, compilation.Assembly) &&
+                !IsEmbedded(type))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // Whether a referenced assembly exposes the type to this one: public, or internal

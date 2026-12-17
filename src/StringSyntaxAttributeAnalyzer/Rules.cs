@@ -21,6 +21,12 @@ static class Rules
     // attribute to delete, or a `//language=` comment to strip.
     public const string ConventionTargetKey = "ConventionTarget";
 
+    // Present (as "true") when the fix site is visible to other assemblies
+    // (PublicApiOption.Exposes). Other tools read [StringSyntax] but not a shortcut, so
+    // the fixer writes the long form there. AddStringSyntaxCodeFixProvider duplicates
+    // this literal. Keep in sync.
+    public const string ExposedKey = "Exposed";
+
     // Messages name both declarations and spell out the fix. Build output — and
     // anything reading it, from CI logs to AI agents — only ever sees the message
     // string, so it has to carry enough to act on without opening an IDE: which
@@ -171,12 +177,14 @@ static class Rules
         Location location,
         ISymbol? fixTarget,
         ISymbol? targetSymbol,
-        SyntaxInfo target) =>
+        SyntaxInfo target,
+        bool fixTargetExposed) =>
         context.ReportDiagnostic(CreateFixable(
             missingSourceFormat,
             location,
             fixTarget,
             target,
+            fixTargetExposed,
             [
                 DescribeSymbol(fixTarget),
                 DescribeSymbol(targetSymbol),
@@ -192,12 +200,14 @@ static class Rules
         Location location,
         ISymbol? sourceSymbol,
         ISymbol? targetSymbol,
-        SyntaxInfo source) =>
+        SyntaxInfo source,
+        bool targetExposed) =>
         context.ReportDiagnostic(CreateFixable(
             droppedFormat,
             location,
             targetSymbol,
             source,
+            targetExposed,
             [
                 DescribeSymbol(sourceSymbol),
                 FormatAttribute(source.Values, sourceSymbol),
@@ -231,13 +241,13 @@ static class Rules
         Location location,
         ISymbol? attributedSymbol,
         SyntaxInfo attributedInfo,
-        ISymbol? bareSymbol) =>
+        ISymbol? bareSymbol,
+        bool bareExposed) =>
         context.ReportDiagnostic(Diagnostic.Create(
             equalityMissingFormat,
             location,
             additionalLocations: GetAdditionalLocations(bareSymbol),
-            properties: ImmutableDictionary<string, string?>.Empty
-                .Add(ValueKey, SyntaxValueMatcher.FormatValues(attributedInfo.Values)),
+            properties: FixProperties(SyntaxValueMatcher.FormatValues(attributedInfo.Values), bareExposed),
             messageArgs:
             [
                 DescribeSymbol(attributedSymbol),
@@ -370,6 +380,7 @@ static class Rules
         Location location,
         ISymbol? fixTarget,
         SyntaxInfo info,
+        bool fixTargetExposed,
         object?[] messageArgs) =>
         Diagnostic.Create(
             rule,
@@ -380,9 +391,19 @@ static class Rules
             // codefix splits back apart — never rendered into a message, where a pipe
             // would read as part of a single syntax value. Messages go through
             // FormatAttribute instead.
-            properties: ImmutableDictionary<string, string?>.Empty
-                .Add(ValueKey, SyntaxValueMatcher.FormatValues(info.Values)),
+            properties: FixProperties(SyntaxValueMatcher.FormatValues(info.Values), fixTargetExposed),
             messageArgs: messageArgs);
+
+    static ImmutableDictionary<string, string?> FixProperties(string values, bool exposed)
+    {
+        var properties = ImmutableDictionary<string, string?>.Empty.Add(ValueKey, values);
+        if (exposed)
+        {
+            properties = properties.Add(ExposedKey, "true");
+        }
+
+        return properties;
+    }
 
     // The fix clause for the two rules that have no codefix. Both sides already carry
     // an annotation, so the only honest advice is to name the two ways out: change the
